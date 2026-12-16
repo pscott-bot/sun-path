@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sun Path — the sun across the sky, any day of the year</title>
+  <meta name="description" content="See the path of the sun from sunrise to sunset for any date and place, drawn against the horizon.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <canvas id="sky" role="img" aria-label="Sun path over the horizon" title="Drag along the path to move the sun"></canvas>
+
+  <header class="hud hud-top" id="hud-top">
+    <div class="bar">
+      <h1 class="chip brand">Sun Path</h1>
+
+      <div class="place-wrap" id="place-wrap">
+        <button type="button" class="chip place-btn" id="place-btn" aria-expanded="false" aria-controls="place-card">
+          <span class="place-name" id="place-name">Dublin</span>
+          <span class="place-coords" id="place-coords"></span>
+          <span class="caret" aria-hidden="true"></span>
+        </button>
+
+        <div class="card place-card" id="place-card" hidden>
+          <p class="card-title">Place</p>
+          <ul class="presets" id="presets" role="listbox" aria-label="Places"></ul>
+
+          <button type="button" id="locate" class="btn btn-block">Use my location</button>
+
+          <div class="coords-row">
+            <label class="field" for="lat">Lat</label>
+            <input type="number" id="lat" min="-90" max="90" step="0.01">
+            <label class="field" for="lon">Lon</label>
+            <input type="number" id="lon" min="-180" max="180" step="0.01">
+          </div>
+
+          <hr>
+
+          <p class="card-title">View</p>
+          <div class="opt-row">
+            <label class="field" for="facing">Facing</label>
+            <select id="facing">
+              <option value="auto">Auto (towards equator)</option>
+              <option value="S">South</option>
+              <option value="N">North</option>
+              <option value="E">East</option>
+              <option value="W">West</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" id="show-refs"> Solstices &amp; equinox</label>
+          <label class="check"><input type="checkbox" id="show-analemma"> Analemma</label>
+          <label class="check"><input type="checkbox" id="show-moon"> Moon</label>
+          <label class="check"><input type="checkbox" id="show-tides"> Tides</label>
+
+          <p class="tz" id="tz-note"></p>
+        </div>
+      </div>
+
+      <p class="chip mode" id="mode-label" aria-live="polite"></p>
+    </div>
+
+    <div class="card stat stat-moon moon-float" id="moon-card">
+      <canvas id="m-icon" class="m-icon" width="40" height="40" aria-hidden="true"></canvas>
+      <span class="k" id="m-phase">Moon</span>
+      <span class="v" id="m-lit">–</span>
+      <span class="d" id="m-pos"></span>
+      <span class="d" id="m-times"></span>
+      <span class="d" id="m-next"></span>
+    </div>
+
+    <div class="card stat earth-float" id="earth-card">
+      <span class="k">Earth, sun &amp; moon</span>
+      <canvas id="e-diagram" class="e-diagram" aria-label=""></canvas>
+      <span class="d" id="e-text"></span>
+    </div>
+  </header>
+
+  <footer class="hud hud-bottom" id="hud-bottom">
+    <section class="card controls" aria-label="Date and time">
+      <div class="row">
+        <label class="field" for="date">Date</label>
+        <input type="date" id="date">
+        <span class="range-wrap">
+          <input type="range" id="day" min="0" max="364" step="1" aria-label="Day of year">
+          <span class="bubble" id="day-bubble" aria-hidden="true"></span>
+          <span class="ticks" id="day-ticks" aria-hidden="true"></span>
+        </span>
+        <button type="button" id="play" class="btn btn-play"><span class="ico" aria-hidden="true">▶</span><span class="lbl">Play year</span></button>
+        <select id="speed" class="speed" aria-label="Playback speed" title="How long each day takes to play">
+          <option value="8000">Slow</option>
+          <option value="3000">Medium</option>
+          <option value="1000">Fast</option>
+          <option value="300">Very fast</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="field" for="time">Time</label>
+        <output id="time-out" for="time"></output>
+        <span class="range-wrap">
+          <input type="range" id="time" min="0" max="1439" step="1" aria-label="Time of day">
+          <span class="bubble" id="time-bubble" aria-hidden="true"></span>
+        </span>
+        <button type="button" id="now" class="btn btn-accent">Now</button>
+      </div>
+    </section>
+  </footer>
+
+  <script type="module" src="script.js"></script>
+</body>
+</html>
