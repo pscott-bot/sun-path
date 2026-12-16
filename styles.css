@@ -101,7 +101,7 @@ body {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.mode .tag {
+.mode .tag, .mini-sum .tag {
   padding: 2px 8px;
   border-radius: 3px;
   background: var(--ink);
@@ -111,7 +111,7 @@ body {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.mode .tag.live { background: var(--live); }
+.mode .tag.live, .mini-sum .tag.live { background: var(--live); }
 
 /* Place dropdown */
 .place-wrap { position: relative; }
@@ -347,7 +347,7 @@ input[type="range"]::-moz-range-thumb {
 .brand { transform: rotate(-1.5deg); }
 .brand::before { box-shadow: 0 1px 2px rgba(40, 28, 16, 0.35); }
 
-.mode .tag { border-radius: 4px; box-shadow: var(--lift-lo); }
+.mode .tag, .mini-sum .tag { border-radius: 4px; box-shadow: var(--lift-lo); }
 
 .place-btn[aria-expanded="true"] { background-color: var(--ink); background-image: var(--grain); }
 .place-card { border: 0; box-shadow: var(--lift), 0 18px 40px rgba(40, 28, 16, 0.22); }
@@ -451,12 +451,12 @@ input[type="range"]::-moz-range-thumb {
 }
 
 /* Date row has the speed picker after Play */
-.row:first-child { grid-template-columns: 44px 150px 1fr auto auto; }
+.row-date { grid-template-columns: 44px 150px 1fr auto auto; }
 .speed { height: 36px; }
 .btn-play .ico { display: inline-block; width: 1.1em; margin-right: 6px; font-size: 0.75em; letter-spacing: -0.1em; }
 @media (max-width: 860px) {
-  .row:first-child { grid-template-columns: 1fr auto auto; }
-  .row:first-child > .field { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .row-date { grid-template-columns: 1fr auto auto; }
+  .row-date > .field { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .btn-play { min-width: 44px; padding: 8px 12px; }
   .btn-play .lbl { display: none; }
   .btn-play .ico { margin-right: 0; }
@@ -530,4 +530,98 @@ input[type="range"]::-moz-range-thumb {
   .earth-float .k { font-size: 0.62rem; }
   .earth-float .d { display: none; }
   .e-diagram { height: 72px; margin: 2px 0 0; }
+}
+
+/* ---------- Phones: a quieter layout ---------- */
+.mini-row, #ctl-close, .m-close { display: none; }
+.btn-icon { min-width: 40px; padding: 8px 10px; font-size: 1rem; line-height: 1; }
+
+@media (max-width: 860px) {
+  /* Only the place and title stay at the top; the date chip and both floating cards go */
+  .mode, .earth-float { display: none; }
+  .moon-float:not(.pop) { display: none; }
+
+  /* Timeline card: one line until opened */
+  .controls:not(.open) { padding: 8px 10px; }
+  .controls:not(.open) .row { display: none; }
+  .controls:not(.open) .mini-row { display: grid; }
+  .mini-row { grid-template-columns: auto 1fr auto auto; gap: 6px; align-items: center; }
+  .mini-sum {
+    display: flex; align-items: baseline; gap: 8px; min-width: 0;
+    background: none; border: 0; padding: 4px 2px; font: inherit; color: var(--ink); text-align: left;
+    cursor: pointer;
+  }
+  #mini-time { font-weight: 800; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .mini-date { color: var(--muted); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .controls.open .row-time { grid-template-columns: 40px 1fr auto auto; }
+  .controls.open #ctl-close { display: inline-flex; justify-content: center; }
+
+  /* The moon card pops up above the moon when it is tapped */
+  .moon-float.pop {
+    position: fixed;
+    top: 0; left: 0;
+    width: 200px;
+    z-index: 3;
+    padding-right: 34px;
+  }
+  .moon-float.pop .m-icon { right: 36px; }
+  .moon-float.pop .m-close {
+    display: flex; align-items: center; justify-content: center;
+    position: absolute; top: 6px; right: 6px;
+    width: 26px; height: 26px; border-radius: 50%;
+    border: 0; background: rgba(76, 84, 112, 0.15); color: #4c5470;
+    font: 800 1rem/1 inherit; cursor: pointer;
+  }
+}
+
+/* Back / next day arrows: phones only */
+.btn-step { display: none; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--live); align-self: center; flex: none; }
+.live-dot[hidden] { display: none; }
+@media (max-width: 860px) {
+  .btn-step {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 30px; width: 30px; padding: 0; height: 36px;
+    font-size: 1.35rem; font-weight: 800; line-height: 1;
+  }
+  .day-step { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; }
+  .day-step .mini-date { color: var(--ink); font-weight: 700; font-size: 0.9rem; text-align: center; min-width: 48px; }
+  .mini-caret { color: var(--muted); font-size: 0.8rem; }
+  .mini-sum { gap: 6px; align-items: center; }
+  .row-date { grid-template-columns: 30px 1fr 30px auto auto; gap: 6px; }
+  .row-date .range-wrap { grid-column: 1 / -1; }
+  .speed { width: 84px; font-size: 0.85rem; padding-left: 6px; padding-right: 4px; }
+  .row-date input[type="date"] { font-size: 0.85rem; padding-left: 6px; padding-right: 4px; }
+  .row-date .btn-play { min-width: 38px; padding: 8px 10px; }
+}
+
+/* Welcome card, shown on load */
+.intro {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 5;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+.intro.gone { opacity: 0; }
+.intro[hidden] { display: none; }
+.intro-card {
+  pointer-events: auto;
+  width: min(360px, 100%);
+  padding: 18px 20px 16px;
+  transform: rotate(-0.6deg);
+  text-align: left;
+}
+.intro-art { display: block; width: 140px; height: auto; margin: 0 auto 6px; }
+.intro-card h2 { margin: 0 0 8px; font-size: 1.15rem; }
+.intro-card ul { margin: 0 0 14px; padding-left: 18px; display: grid; gap: 6px; font-size: 0.92rem; line-height: 1.35; }
+.intro-card .btn { width: 100%; justify-content: center; }
+.only-phone { display: none; }
+@media (max-width: 860px) {
+  .only-desk { display: none; }
+  .only-phone { display: list-item; }
 }

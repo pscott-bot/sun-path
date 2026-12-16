@@ -61,6 +61,7 @@
 
     <div class="card stat stat-moon moon-float" id="moon-card">
       <canvas id="m-icon" class="m-icon" width="40" height="40" aria-hidden="true"></canvas>
+      <button type="button" class="m-close" id="m-close" aria-label="Close moon details">×</button>
       <span class="k" id="m-phase">Moon</span>
       <span class="v" id="m-lit">–</span>
       <span class="d" id="m-pos"></span>
@@ -76,10 +77,27 @@
   </header>
 
   <footer class="hud hud-bottom" id="hud-bottom">
-    <section class="card controls" aria-label="Date and time">
-      <div class="row">
+    <section class="card controls" id="controls" aria-label="Date and time">
+      <!-- Phones: a one-line summary; the full controls open from it -->
+      <div class="mini-row">
+        <button type="button" class="mini-sum" id="mini-sum" aria-expanded="false" aria-controls="controls" aria-label="Show date and time controls">
+          <span class="live-dot" id="mini-live" title="Live"></span>
+          <span id="mini-time"></span>
+          <span class="mini-caret" aria-hidden="true">▴</span>
+        </button>
+        <span class="day-step">
+          <button type="button" class="btn btn-step" data-step="-1" aria-label="Previous day">‹</button>
+          <span class="mini-date" id="mini-date"></span>
+          <button type="button" class="btn btn-step" data-step="1" aria-label="Next day">›</button>
+        </span>
+        <button type="button" id="mini-play" class="btn btn-play" aria-label="Play year"><span class="ico" aria-hidden="true">▶</span></button>
+        <button type="button" id="mini-now" class="btn btn-accent">Now</button>
+      </div>
+      <div class="row row-date">
         <label class="field" for="date">Date</label>
+        <button type="button" class="btn btn-step step-full" data-step="-1" aria-label="Previous day">‹</button>
         <input type="date" id="date">
+        <button type="button" class="btn btn-step step-full" data-step="1" aria-label="Next day">›</button>
         <span class="range-wrap">
           <input type="range" id="day" min="0" max="364" step="1" aria-label="Day of year">
           <span class="bubble" id="day-bubble" aria-hidden="true"></span>
@@ -93,7 +111,7 @@
           <option value="300">Very fast</option>
         </select>
       </div>
-      <div class="row">
+      <div class="row row-time">
         <label class="field" for="time">Time</label>
         <output id="time-out" for="time"></output>
         <span class="range-wrap">
@@ -101,9 +119,30 @@
           <span class="bubble" id="time-bubble" aria-hidden="true"></span>
         </span>
         <button type="button" id="now" class="btn btn-accent">Now</button>
+        <button type="button" id="ctl-close" class="btn btn-icon" aria-label="Hide date and time controls">▾</button>
       </div>
     </section>
   </footer>
+
+  <!-- Shown on load: how to use it -->
+  <div class="intro" id="intro" role="dialog" aria-labelledby="intro-title" aria-describedby="intro-list">
+    <div class="card intro-card">
+      <svg class="intro-art" viewBox="0 0 160 70" aria-hidden="true">
+        <path d="M14 60 Q80 -6 146 60" fill="none" stroke="#ffc23d" stroke-width="5" stroke-linecap="round"/>
+        <line x1="4" y1="60" x2="156" y2="60" stroke="#8a7a68" stroke-width="2" stroke-dasharray="3 4"/>
+        <circle cx="104" cy="26" r="10" fill="#ffc23d" stroke="#ff9f43" stroke-width="3"/>
+        <path d="M66 22 h22 m-6 -5 l6 5 l-6 5" fill="none" stroke="#36302b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h2 id="intro-title">The sun across your sky</h2>
+      <ul id="intro-list">
+        <li><b>Drag across the sky</b> to move the sun through the day.</li>
+        <li class="only-desk"><b>Pick another day</b> with the date box or slider, or press <b>Play year</b> to watch the seasons change.</li>
+        <li class="only-phone"><b>Pick another day</b> with the <b>‹ ›</b> arrows, or tap the time for the full date and time controls.</li>
+        <li class="only-phone"><b>Tap the moon</b> for more info: its phase, where it is, moonrise and moonset.</li>
+      </ul>
+      <button type="button" class="btn btn-accent" id="intro-ok">Got it</button>
+    </div>
+  </div>
 
   <script type="module" src="script.js"></script>
 </body>

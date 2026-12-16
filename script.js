@@ -93,6 +93,8 @@ const state = {
 let day = null;       // cached data for the selected day
 let refs = null;      // cached solstice/equinox curves
 let dragging = false;
+let moonSpot = null; // where the moon was last drawn, for tapping it
+const isPhone = () => matchMedia('(max-width: 860px)').matches;
 
 function loadSettings() {
   let saved = {};
@@ -1001,12 +1003,15 @@ function render() {
   // The moon
   const moon = moonAt(now);
   const illum = getMoonIllumination(new Date(now));
+  moonSpot = null;
   if (state.showMoon) {
     const my = Y(moon.altitude);
     if (my < H + 14) {
       paperMoon(X(moon.azimuth), my, 13, illum.fraction, skyBearing(moon, sun) - Math.PI / 2, moon.altitude < 0);
+      moonSpot = { x: X(moon.azimuth), y: my };
     }
   }
+  placeMoonPop();
 
   // The sun
   const sx = X(sun.azimuth);
@@ -1368,6 +1373,37 @@ function drawEarthCard(now) {
   c.setAttribute('aria-label', `Diagram of the Earth on its orbit, ${(R * AU_KM / 1e6).toFixed(1)} million km from the sun, with the moon ${moonPhaseName(il.phase).toLowerCase()}; ${season}.`);
 }
 
+/* Phones: the moon card pops up above the moon when it is tapped */
+function placeMoonPop() {
+  const card = $('moon-card');
+  if (!card.classList.contains('pop')) return;
+  if (!isPhone() || !state.showMoon) { closeMoonPop(); return; }
+  const w = card.offsetWidth, h = card.offsetHeight;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const m = moonSpot || { x: vw / 2, y: vh / 2 };
+  const left = clamp(m.x - w / 2, 8, vw - w - 8);
+  let top = m.y - 24 - h;                      // above the moon
+  if (top < 8) top = m.y + 24;                 // no room: hang it below
+  top = clamp(top, 8, vh - h - 8);
+  card.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px) rotate(-0.5deg)`;
+}
+function openMoonPop() {
+  $('moon-card').classList.add('pop');
+  placeMoonPop();
+}
+/* Welcome card: goes when dismissed or as soon as the page is used */
+function dismissIntro() {
+  const el = $('intro');
+  if (!el || el.hidden || el.classList.contains('gone')) return;
+  el.classList.add('gone');
+  setTimeout(() => { el.hidden = true; }, 260);
+}
+function closeMoonPop() {
+  const card = $('moon-card');
+  card.classList.remove('pop');
+  card.style.transform = '';
+}
+
 function drawMoonIcon(fraction, phase) {
   const c = $('m-icon');
   const dpr = window.devicePixelRatio || 1;
@@ -1432,6 +1468,13 @@ function updateUI() {
   playLabel.textContent = state.playing ? 'Pause' : 'Play year';
   $('play').setAttribute('aria-label', state.playing ? 'Pause' : 'Play year');
   $('play').setAttribute('aria-pressed', String(!!state.playing));
+
+  // Phone summary line
+  $('mini-live').hidden = !state.live;
+  $('mini-time').textContent = fmtTime(now, tz);
+  $('mini-date').textContent = new Intl.DateTimeFormat(undefined, { timeZone: tz, day: 'numeric', month: 'short' }).format(now);
+  $('mini-play').querySelector('.ico').textContent = state.playing ? '❚❚' : '▶';
+  $('mini-play').setAttribute('aria-label', state.playing ? 'Pause' : 'Play year');
 
   // Spring-tide and year-record marks on the date slider
   updateTideMarks();
@@ -1680,7 +1723,41 @@ function bind() {
     state.minutes = p.h * 60 + p.min;
     refresh();
   };
-  canvas.addEventListener('pointerdown', (e) => { stopPlay(); dragging = true; canvas.setPointerCapture(e.pointerId); holdBubble('time'); pick(e); });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (isPhone() && moonSpot) {
+      const r = canvas.getBoundingClientRect();
+      if (Math.hypot(e.clientX - r.left - moonSpot.x, e.clientY - r.top - moonSpot.y) < 28) { openMoonPop(); return; }
+    }
+    dismissIntro();
+    stopPlay(); dragging = true; canvas.setPointerCapture(e.pointerId); holdBubble('time'); pick(e);
+  });
+  $('intro-ok').addEventListener('click', dismissIntro);
+  for (const id of ['date', 'day', 'time', 'play', 'now', 'mini-sum', 'mini-play', 'place-btn']) {
+    $(id).addEventListener(id === 'day' || id === 'time' ? 'input' : 'click', dismissIntro);
+  }
+  $('date').addEventListener('change', dismissIntro);
+  $('m-close').addEventListener('click', closeMoonPop);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); } });
+
+  // Phones: the timeline card opens from its one-line summary
+  const setControlsOpen = (open) => {
+    $('controls').classList.toggle('open', open);
+    $('mini-sum').setAttribute('aria-expanded', String(open));
+    refresh(); // the sliders' tags need placing now that they have a width
+  };
+  $('mini-sum').addEventListener('click', () => setControlsOpen(true));
+  // Back / next day (phones), keeping the time of day
+  for (const b of document.querySelectorAll('.btn-step')) {
+    b.addEventListener('click', () => {
+      stopPlay(); leaveLive();
+      setDate(state.y, state.m, state.d + Number(b.dataset.step));
+      refresh();
+      dismissIntro();
+    });
+  }
+  $('ctl-close').addEventListener('click', () => setControlsOpen(false));
+  $('mini-play').addEventListener('click', () => $('play').click());
+  $('mini-now').addEventListener('click', () => $('now').click());
   canvas.addEventListener('pointermove', (e) => { if (dragging) pick(e); });
   canvas.addEventListener('pointerup', () => { dragging = false; releaseBubble('time'); });
   canvas.addEventListener('pointercancel', () => { dragging = false; releaseBubble('time'); });
