@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SunPath" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/sky</item>
+    </style>
+    <color name="sky">#1B2340</color>
+    <color name="ic_bg">#BFE0F0</color>
+</resources>

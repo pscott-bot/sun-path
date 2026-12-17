@@ -625,3 +625,12 @@ input[type="range"]::-moz-range-thumb {
   .only-desk { display: none; }
   .only-phone { display: list-item; }
 }
+
+/* ---------- TV mode (?tv): live view only, no controls ---------- */
+.tv { --edge: 3vw; } /* keep clear of TV overscan */
+.tv #sky { cursor: none; }
+.tv #controls,
+.tv .intro,
+.tv .place-btn .caret,
+.tv .m-close { display: none; }
+.tv .hud * { pointer-events: none; }

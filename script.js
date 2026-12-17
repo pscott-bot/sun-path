@@ -2,6 +2,8 @@ import { getPosition, getTimes, getMoonPosition, getMoonIllumination, getMoonTim
 
 /* ---------- Places ---------- */
 const DEVICE_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+// TV mode (?tv): a live, hands-off view of the sun right now, for Google TV
+const TV = new URLSearchParams(location.search).has('tv');
 
 const PRESETS = [
   { id: 'dublin', name: 'Dublin', lat: 53.35, lon: -6.26, tz: 'Europe/Dublin' },
@@ -636,7 +638,7 @@ function render() {
   const narrow = W <= 860;
   // Room under the horizon for the time row, the tide row and (phones) the scroll hint
   // Under the horizon: the time row, the tide row, then a clear gap above the timeline card
-  const GAP_ABOVE_CARD = narrow ? 48 : 80;
+  const GAP_ABOVE_CARD = narrow ? 48 : TV ? 24 : 80;
   const GROUND_BAND = (state.showTides ? 64 : 36) + GAP_ABOVE_CARD;
   if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
     canvas.width = Math.round(W * dpr);
@@ -1775,6 +1777,11 @@ function bind() {
 }
 
 loadSettings();
+if (TV) {
+  document.documentElement.classList.add('tv');
+  $('intro').hidden = true;
+  state.live = true;
+}
 syncToNow();
 bind();
 refresh();
