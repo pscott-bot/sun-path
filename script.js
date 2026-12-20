@@ -122,6 +122,38 @@ function loadSettings() {
   if (typeof saved.showTides === 'boolean') state.showTides = saved.showTides;
   if (Number.isFinite(saved.speed)) state.speed = saved.speed;
   if (saved.view === 'earth' || saved.view === 'sky') state.view = saved.view;
+  // A shared link (?place=kyiv, or ?lat=…&lon=…&name=…&tz=…) wins over what was saved
+  const q = new URLSearchParams(location.search);
+  const linked = PRESETS.find((p) => p.id === q.get('place'));
+  const lat = parseFloat(q.get('lat')), lon = parseFloat(q.get('lon'));
+  if (linked) state.place = { ...linked };
+  else if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+    let tz = q.get('tz') || DEVICE_TZ;
+    try { new Intl.DateTimeFormat('en', { timeZone: tz }); } catch { tz = DEVICE_TZ; }
+    state.place = { id: 'custom', name: (q.get('name') || 'Shared place').slice(0, 60), lat, lon, tz };
+  }
+  if (q.get('view') === 'earth' || q.get('view') === 'sky') state.view = q.get('view');
+}
+
+/* The address always names the current place, so it can be copied or shared as it stands */
+function placeLink() {
+  const url = new URL(location.href);
+  for (const k of ['place', 'lat', 'lon', 'name', 'tz', 'view', 'v']) url.searchParams.delete(k);
+  const pl = state.place;
+  if (PRESETS.some((p) => p.id === pl.id)) url.searchParams.set('place', pl.id);
+  else {
+    url.searchParams.set('lat', pl.lat.toFixed(2));
+    url.searchParams.set('lon', pl.lon.toFixed(2));
+    url.searchParams.set('name', pl.name);
+    url.searchParams.set('tz', pl.tz);
+  }
+  if (state.view === 'earth') url.searchParams.set('view', 'earth');
+  return url;
+}
+function syncAddress() {
+  if (TV) return;
+  const url = placeLink();
+  if (url.href !== location.href) history.replaceState(null, '', url);
 }
 function saveSettings() {
   const { place, facing, showRefs, showAnalemma, showMoon, showTides, speed, view } = state;
@@ -129,6 +161,7 @@ function saveSettings() {
   if (PRESETS.some((p) => p.id === place.id)) data.placeId = place.id;
   else data.place = place;
   try { localStorage.setItem('sun-path', JSON.stringify(data)); } catch { /* ignore */ }
+  syncAddress();
 }
 
 /* ---------- Calculations ---------- */
@@ -2657,6 +2690,23 @@ function bind() {
     setGlobeZoom(globeZoom * Math.exp(-e.deltaY * 0.0015));
   }, { passive: false });
 
+  // Share a link to this place: the share sheet where there is one, otherwise copy it
+  $('share-place').addEventListener('click', async () => {
+    const url = placeLink();
+    url.searchParams.delete('screensaver');
+    const title = `Sun Path · ${state.place.name}`;
+    const btn = $('share-place');
+    const done = (text) => { btn.textContent = text; setTimeout(() => { btn.textContent = 'Share link to this place'; }, 2000); };
+    try {
+      if (navigator.share && isPhone()) { await navigator.share({ title, url: url.href }); return; }
+      await navigator.clipboard.writeText(url.href);
+      done('Link copied ✓');
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      prompt('Copy this link:', url.href);
+    }
+  });
+
   // Screensaver: start from the Place card; any input ends it (after a moment's grace)
   $('start-saver').addEventListener('click', () => { openCard(false); startSaver(true); });
   $('saver-chip').addEventListener('click', () => startSaver(true));
@@ -2717,6 +2767,7 @@ function bind() {
 }
 
 loadSettings();
+syncAddress();
 if (TV) {
   document.documentElement.classList.add('tv');
   $('intro').hidden = true;

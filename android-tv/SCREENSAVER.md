@@ -38,13 +38,7 @@ Check it took:
 adb shell settings get secure screensaver_components
 ```
 
-Try it straight away instead of waiting for the TV to go idle:
-
-```bash
-adb shell am start -n com.android.systemui/.Somnambulator
-```
-
-(If that does nothing on your TV, set a short timeout: Settings > System > Energy > "Start screensaver" > 5 minutes, and wait.)
+To see it, leave the TV idle. On the Google TV Streamer the screensaver starts after the idle timeout (10 minutes by default: Settings > System > Energy). There's no way to start it straight away over adb: `Somnambulator` doesn't exist on Google TV, and `cmd dreams start-dreaming` needs root.
 
 ## Going back to Google's screensaver
 

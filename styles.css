@@ -722,3 +722,6 @@ input[type="range"]::-moz-range-thumb {
 
 /* Earth view: screensaver button under the zoom buttons */
 .globe-ctl .saver-chip { margin-top: 10px; background: #2b3160; color: #ffd98a; }
+
+/* Place card: share link */
+.share-btn { margin-top: 8px; }
