@@ -51,9 +51,15 @@
           <label class="check"><input type="checkbox" id="show-analemma"> Analemma</label>
           <label class="check"><input type="checkbox" id="show-moon"> Moon</label>
           <label class="check"><input type="checkbox" id="show-tides"> Tides</label>
+          <button type="button" class="btn saver-btn" id="start-saver">Start screensaver</button>
 
           <p class="tz" id="tz-note"></p>
         </div>
+      </div>
+
+      <div class="chip view-switch" role="group" aria-label="View">
+        <button type="button" data-view="sky" aria-pressed="true">Sky</button>
+        <button type="button" data-view="earth" aria-pressed="false">Earth</button>
       </div>
 
       <p class="chip mode" id="mode-label" aria-live="polite"></p>
@@ -123,6 +129,19 @@
       </div>
     </section>
   </footer>
+
+  <!-- 24–25 December: track Santa on the globe -->
+  <button type="button" class="chip santa-btn" id="santa-btn" hidden aria-pressed="false">🎅 Track Santa</button>
+
+  <!-- Earth view: zoom and recentre -->
+  <div class="globe-ctl" id="globe-ctl" hidden>
+    <button type="button" class="chip" id="zoom-in" aria-label="Zoom in">+</button>
+    <button type="button" class="chip" id="zoom-out" aria-label="Zoom out">−</button>
+    <button type="button" class="chip" id="recentre" aria-label="Back to the whole globe">⌖</button>
+    <button type="button" class="chip saver-chip" id="saver-chip" aria-label="Start screensaver" title="Start screensaver">⛶</button>
+  </div>
+
+  <p class="saver-hint" id="saver-hint" hidden>Move the mouse, tap or press any key to exit</p>
 
   <!-- Shown on load: how to use it -->
   <div class="intro" id="intro" role="dialog" aria-labelledby="intro-title" aria-describedby="intro-list">

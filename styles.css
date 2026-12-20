@@ -634,3 +634,91 @@ input[type="range"]::-moz-range-thumb {
 .tv .place-btn .caret,
 .tv .m-close { display: none; }
 .tv .hud * { pointer-events: none; }
+
+/* Sky / Earth switch */
+.view-switch { padding: 3px; gap: 2px; }
+.view-switch button {
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--radius) - 3px);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.view-switch button[aria-pressed="true"] { background: var(--sun); color: var(--ink); box-shadow: var(--lift-lo); }
+.tv .view-switch { display: none; }
+
+/* Earth view: the globe takes the page; the horizon cards step aside */
+.earth-view #sky { cursor: grab; }
+.earth-view #sky:active { cursor: grabbing; }
+.globe-ctl {
+  position: fixed;
+  left: var(--edge);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.globe-ctl[hidden] { display: none; }
+.globe-ctl .chip {
+  width: 40px;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.globe-ctl .chip:disabled { opacity: 0.4; cursor: default; }
+@media (max-width: 860px) {
+  .view-switch button { padding: 0 9px; }
+  .brand { padding: 0 10px; }
+}
+
+/* Screensaver: nothing but the globe */
+.saver-btn { width: 100%; margin-top: 10px; justify-content: center; }
+.saver .hud, .saver .intro, .saver .globe-ctl { display: none !important; }
+.saver #sky { cursor: none; }
+.saver-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 6vh;
+  transform: translateX(-50%);
+  z-index: 6;
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(16, 20, 46, 0.75);
+  color: rgba(255, 248, 234, 0.9);
+  font-size: 0.85rem;
+  pointer-events: none;
+  transition: opacity 0.8s ease;
+}
+.saver-hint.gone { opacity: 0; }
+.saver-hint[hidden] { display: none; }
+
+/* Christmas: track Santa */
+.santa-btn {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--edge) + 52px);
+  transform: translateX(-50%) rotate(-1deg);
+  z-index: 2;
+  border: 0;
+  background: #c8372d;
+  color: #fff;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+.santa-btn[aria-pressed="true"] { background: #2f6b3a; }
+.santa-btn[hidden], .saver .santa-btn, .tv .santa-btn { display: none; }
+
+/* Earth view: screensaver button under the zoom buttons */
+.globe-ctl .saver-chip { margin-top: 10px; background: #2b3160; color: #ffd98a; }

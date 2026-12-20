@@ -4,10 +4,16 @@ import { getPosition, getTimes, getMoonPosition, getMoonIllumination, getMoonTim
 const DEVICE_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 // TV mode (?tv): a live, hands-off view of the sun right now, for Google TV
 const TV = new URLSearchParams(location.search).has('tv');
+// Screensaver mode (?screensaver, or the button in the Place card): no UI, the globe slowly
+// zooms in to the place and back out, with everything drifting so nothing burns in
+const SAVER_URL = new URLSearchParams(location.search).has('screensaver');
+let saver = null; // { start, manual, prevView, raf, last, startX, startY }
 
 const PRESETS = [
   { id: 'dublin', name: 'Dublin', lat: 53.35, lon: -6.26, tz: 'Europe/Dublin' },
   { id: 'london', name: 'London', lat: 51.51, lon: -0.13, tz: 'Europe/London' },
+  // 'Europe/Kiev' rather than 'Europe/Kyiv': older browsers and TV WebViews only know the old name
+  { id: 'kyiv', name: 'Kyiv', lat: 50.45, lon: 30.52, tz: 'Europe/Kiev' },
   { id: 'reykjavik', name: 'Reykjavík', lat: 64.15, lon: -21.94, tz: 'Atlantic/Reykjavik' },
   { id: 'tromso', name: 'Tromsø', lat: 69.65, lon: 18.96, tz: 'Europe/Oslo' },
   { id: 'svalbard', name: 'Longyearbyen, Svalbard', lat: 78.22, lon: 15.65, tz: 'Arctic/Longyearbyen' },
@@ -90,12 +96,16 @@ const state = {
   showTides: true,
   playing: null,     // animation frame id while Play year runs
   speed: 3000,        // ms of real time per simulated day
+  view: 'sky',        // 'sky' panorama or 'earth' globe
 };
 
 let day = null;       // cached data for the selected day
 let refs = null;      // cached solstice/equinox curves
 let dragging = false;
 let moonSpot = null; // where the moon was last drawn, for tapping it
+let globeDrag = null; // Earth view: a drag turning the globe
+const touches = new Map(); // Earth view: pointers down, for pinch zoom
+let pinch = null;
 const isPhone = () => matchMedia('(max-width: 860px)').matches;
 
 function loadSettings() {
@@ -111,10 +121,11 @@ function loadSettings() {
   if (typeof saved.showMoon === 'boolean') state.showMoon = saved.showMoon;
   if (typeof saved.showTides === 'boolean') state.showTides = saved.showTides;
   if (Number.isFinite(saved.speed)) state.speed = saved.speed;
+  if (saved.view === 'earth' || saved.view === 'sky') state.view = saved.view;
 }
 function saveSettings() {
-  const { place, facing, showRefs, showAnalemma, showMoon, showTides, speed } = state;
-  const data = { facing, showRefs, showAnalemma, showMoon, showTides, speed };
+  const { place, facing, showRefs, showAnalemma, showMoon, showTides, speed, view } = state;
+  const data = { facing, showRefs, showAnalemma, showMoon, showTides, speed, view };
   if (PRESETS.some((p) => p.id === place.id)) data.placeId = place.id;
   else data.place = place;
   try { localStorage.setItem('sun-path', JSON.stringify(data)); } catch { /* ignore */ }
@@ -645,6 +656,8 @@ function render() {
     canvas.height = Math.round(H * dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (saver || (state.view === 'earth' && !TV)) { renderEarth(W, H, topInset, bottomInset); return; }
+  $('globe-ctl').hidden = true;
 
   const horizonY = Math.round(Math.max(bottomInset - GROUND_BAND, topInset + 120, H * 0.45));
   const altMax = altitudeRange();
@@ -1375,6 +1388,519 @@ function drawEarthCard(now) {
   c.setAttribute('aria-label', `Diagram of the Earth on its orbit, ${(R * AU_KM / 1e6).toFixed(1)} million km from the sun, with the moon ${moonPhaseName(il.phase).toLowerCase()}; ${season}.`);
 }
 
+/* ---------- Earth view: a paper globe centred on the chosen place ---------- */
+/* Land and city data: Natural Earth (public domain), packed into assets/earth.json */
+let earthData = null, earthLoading = false;
+let earthDetail = null, detailLoading = false; // finer coastlines (Natural Earth 1:50m), for zooming in
+/* Give each outline a centre and angular radius, so ones round the back can be skipped quickly */
+function prepRings(rings) {
+  return rings.map((pts) => {
+    let x = 0, y = 0, z = 0, sum = 0;
+    const vs = pts.map(([lon, lat]) => {
+      const p = lat * RAD, l = lon * RAD;
+      const v = [Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)];
+      x += v[0]; y += v[1]; z += v[2]; sum += lat;
+      return v;
+    });
+    const n = Math.hypot(x, y, z) || 1;
+    const c = [x / n, y / n, z / n];
+    let rad = 0;
+    for (const v of vs) rad = Math.max(rad, Math.acos(clamp(v[0] * c[0] + v[1] * c[1] + v[2] * c[2], -1, 1)));
+    const mean = sum / pts.length;
+    return { pts, c, rad, icy: mean < -60 || (mean > 70 && pts.length > 20) };
+  });
+}
+function loadEarthData() {
+  if (earthData || earthLoading) return;
+  earthLoading = true;
+  fetch('assets/earth.json')
+    .then((r) => r.json())
+    .then((d) => { earthData = { land: prepRings(d.land), cities: d.cities }; if (state.view === 'earth') render(); })
+    .catch(() => { earthLoading = false; });
+}
+function loadEarthDetail() {
+  if (earthDetail || detailLoading) return;
+  detailLoading = true;
+  fetch('assets/earth-detail.json')
+    .then((r) => r.json())
+    .then((d) => { earthDetail = prepRings(d.land); if (state.view === 'earth') render(); })
+    .catch(() => { detailLoading = false; });
+}
+// Where the globe is turned to (null = centred on the place), and how far it is zoomed in
+let globeTurn = null;
+let globeZoom = 1;
+const ZOOM_MAX = 12;
+function setGlobeZoom(z) {
+  globeZoom = clamp(z, 1, ZOOM_MAX);
+  if (state.view === 'earth') render();
+}
+
+/* The point where the sun is overhead (degrees) */
+function subsolarPoint(ms) {
+  const { decl, H } = solarAngles(ms, 0);
+  let lon = -H / RAD;
+  lon = ((lon + 540) % 360) - 180;
+  return { lat: decl / RAD, lon };
+}
+/* A point a given angular distance (deg) along a bearing (rad) from a centre point (deg) */
+function destination(lat, lon, dist, bearing) {
+  const p1 = lat * RAD, l1 = lon * RAD, d = dist * RAD;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(bearing));
+  const l2 = l1 + Math.atan2(Math.sin(bearing) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+  return [l2 / RAD, p2 / RAD];
+}
+
+function renderEarth(W, H, topInset, bottomInset) {
+  const now = selectedInstant();
+  const tz = state.place.tz;
+  moonSpot = null;
+  loadEarthData();
+
+  // Screensaver: the whole scene wanders slowly so no edge sits in one place
+  const st = saver ? (performance.now() - saver.start) / 1000 : 0;
+  const shift = saver ? { x: W * 0.08 * Math.sin(st / 37), y: H * 0.05 * Math.sin(st / 29 + 1) } : { x: 0, y: 0 };
+  // in the screensaver the stars pan as the globe turns, plus a slow steady drift
+  const starPan = saver ? {
+    x: shift.x * 0.4 - ((globeTurn ? globeTurn.lon : 0) * W) / 360 - st * 3,
+    y: shift.y * 0.4 + ((globeTurn ? globeTurn.lat : 0) * H) / 360,
+  } : { x: 0, y: 0 };
+  // Space: dark paper with a scatter of stars
+  ctx.fillStyle = '#1b2040';
+  ctx.fillRect(0, 0, W, H);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 140; i++) {
+    const x = (((rnd() * W + starPan.x) % W) + W) % W, y = (((rnd() * H + starPan.y) % H) + H) % H;
+    const r = rnd() < 0.12 ? 1.6 : 0.9;
+    ctx.fillStyle = `rgba(255,248,234,${0.35 + rnd() * 0.5})`;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Globe size and position: between the top bar and the timeline card, leaving room for the caption
+  const top = saver ? H * 0.06 : topInset - 10;
+  const bottom = saver ? H * 0.94 - 64 : bottomInset - 74;
+  const R = Math.max(60, Math.min(W * 0.44, (bottom - top) / 2 - 6)) * globeZoom;
+  if (globeZoom >= 2) loadEarthDetail();
+  const cx = W / 2 + shift.x, cy = top + (bottom - top) / 2 + shift.y;
+
+  const santa = santaAt(now);
+  if (!santa) santaFollow = false;
+  if (santaFollow && santa && !saver) globeTurn = { lat: clamp(santa.pos[0], -85, 85), lon: santa.pos[1] };
+  const c0 = globeTurn || { lat: state.place.lat, lon: state.place.lon };
+  const p0 = c0.lat * RAD, l0 = c0.lon * RAD;
+  const sp0 = Math.sin(p0), cp0 = Math.cos(p0);
+  // Orthographic projection; points round the back are pushed out to the rim
+  const project = (lon, lat) => {
+    const p = lat * RAD, dl = lon * RAD - l0;
+    const cp = Math.cos(p), sp = Math.sin(p), cdl = Math.cos(dl);
+    let x = cp * Math.sin(dl);
+    let y = cp0 * sp - sp0 * cp * cdl;
+    const z = sp0 * sp + cp0 * cp * cdl;
+    if (z < 0) { const k = 1 / (Math.hypot(x, y) || 1); x *= k; y *= k; }
+    return { x: cx + x * R, y: cy - y * R, front: z >= 0 };
+  };
+  const ring = (pts) => {
+    ctx.beginPath();
+    pts.forEach(([lon, lat], i) => { const q = project(lon, lat); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
+    ctx.closePath();
+  };
+
+  // The sea: a paper disc lifted off the page
+  withShadow(24, 10, 0.5, () => {
+    ctx.fillStyle = rgb([84, 140, 186]);
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+  });
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+
+  // Faint lines of latitude: equator, tropics and polar circles
+  ctx.lineWidth = 1;
+  ctx.setLineDash([2, 4]);
+  for (const lat of [0, 23.44, -23.44, 66.56, -66.56]) {
+    ctx.strokeStyle = lat === 0 ? 'rgba(255,248,234,0.45)' : 'rgba(255,248,234,0.25)';
+    ctx.beginPath();
+    let pen = false;
+    for (let lon = -180; lon <= 180; lon += 3) {
+      const q = project(lon, lat);
+      if (!q.front) { pen = false; continue; }
+      pen ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y);
+      pen = true;
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Land: cut-paper shapes; the icy ones (Antarctica, Greenland) in white paper
+  if (earthData) {
+    const rings = globeZoom >= 2 && earthDetail ? earthDetail : earthData.land;
+    // the point at the middle of the view, as a unit vector
+    const vc = [cp0 * Math.cos(l0), cp0 * Math.sin(l0), sp0];
+    // how far from the middle (radians) is still on screen
+    const reach = Math.min(Math.PI / 2, Math.asin(clamp(Math.hypot(W, H) / 2 / R, 0, 1)) + 0.05);
+    for (const icy of [false, true]) {
+      ctx.beginPath();
+      for (const rg of rings) {
+        if (rg.icy !== icy) continue;
+        const d = Math.acos(clamp(rg.c[0] * vc[0] + rg.c[1] * vc[1] + rg.c[2] * vc[2], -1, 1));
+        if (d - rg.rad > reach) continue;
+        rg.pts.forEach(([lon, lat], i) => { const q = project(lon, lat); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
+        ctx.closePath();
+      }
+      withShadow(5, 2, 0.3, () => {
+        ctx.fillStyle = icy ? rgb([238, 240, 236]) : rgb([126, 172, 104]);
+        ctx.fill();
+      });
+    }
+  }
+
+  // Night: stacked sheets of dark paper for each stage of twilight, each a cap
+  // round the point opposite the sun, clipped properly at the globe's rim
+  const ss = subsolarPoint(now);
+  const anti = { lat: -ss.lat, lon: ss.lon + 180 };
+  const toView = (lon, lat) => {
+    const p = lat * RAD, dl = lon * RAD - l0, cp = Math.cos(p), sp = Math.sin(p);
+    return { x: cp * Math.sin(dl), y: cp0 * sp - sp0 * cp * Math.cos(dl), z: sp0 * sp + cp0 * cp * Math.cos(dl) };
+  };
+  const scr = (v) => [cx + v.x * R, cy - v.y * R];
+  // Build the visible part of a cap (centre lat/lon, angular radius r) as a path.
+  // Returns false when none of it faces us.
+  const capPath = (lat, lon, r) => {
+    const cv = toView(lon, lat), cosr = Math.cos(r * RAD);
+    const inCap = (u) => u.x * cv.x + u.y * cv.y + u.z * cv.z > cosr;
+    const N = 240;
+    const vs = [];
+    for (let i = 0; i < N; i++) { const [lo, la] = destination(lat, lon, r, (i / N) * Math.PI * 2); vs.push(toView(lo, la)); }
+    const front = vs.map((v) => v.z >= 0);
+    ctx.beginPath();
+    if (front.every((f) => !f)) {
+      // The whole rim lies behind: the visible face is either all inside the cap or all outside
+      if (cv.z > cosr) { ctx.arc(cx, cy, R, 0, Math.PI * 2); return true; }
+      return false;
+    }
+    if (front.every(Boolean)) {
+      vs.forEach((v, i) => { const [x, y] = scr(v); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.closePath();
+      return true;
+    }
+    // Start just after a point where the boundary comes round to the front
+    let s0 = 0;
+    while (!(front[s0] && !front[(s0 - 1 + N) % N])) s0++;
+    const limbAngle = (a, b) => { const t = a.z / (a.z - b.z); return Math.atan2(a.y + (b.y - a.y) * t, a.x + (b.x - a.x) * t); };
+    const limbTo = (a0, a1) => {
+      // walk round the rim from a0 to a1, whichever way stays inside the cap
+      let d = a1 - a0;
+      d = ((d % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); // anticlockwise sweep (view coords)
+      const mid = a0 + d / 2;
+      if (!inCap({ x: Math.cos(mid), y: Math.sin(mid), z: 0 })) d -= 2 * Math.PI; // go the other way
+      const steps = Math.max(2, Math.ceil(Math.abs(d) / (2 * RAD)));
+      for (let k = 1; k <= steps; k++) { const a = a0 + (d * k) / steps; ctx.lineTo(cx + Math.cos(a) * R, cy - Math.sin(a) * R); }
+    };
+    let started = false, exitA = null;
+    for (let k = 0; k < N; k++) {
+      const i = (s0 + k) % N, prev = (i - 1 + N) % N;
+      if (front[i] && !front[prev]) {
+        const a = limbAngle(vs[prev], vs[i]);
+        if (!started) { ctx.moveTo(cx + Math.cos(a) * R, cy - Math.sin(a) * R); started = true; }
+        else limbTo(exitA, a);
+      }
+      if (front[i]) { const [x, y] = scr(vs[i]); ctx.lineTo(x, y); }
+      const next = (i + 1) % N;
+      if (front[i] && !front[next]) exitA = limbAngle(vs[i], vs[next]);
+    }
+    // close round the rim back to the start
+    const first = limbAngle(vs[(s0 - 1 + N) % N], vs[s0]);
+    limbTo(exitA, first);
+    ctx.closePath();
+    return true;
+  };
+  for (const h of [-0.833, -6, -12, -18]) {
+    withShadow(10, 0, 0.45, () => {
+      ctx.fillStyle = 'rgba(16,20,46,0.26)';
+      if (capPath(anti.lat, anti.lon, 90 + h)) ctx.fill();
+    });
+  }
+
+  // City lights on the dark side
+  const sd = Math.sin(ss.lat * RAD), cd = Math.cos(ss.lat * RAD);
+  const sunAlt = (lon, lat) => {
+    const p = lat * RAD;
+    return Math.asin(Math.sin(p) * sd + Math.cos(p) * cd * Math.cos((lon - ss.lon) * RAD)) / RAD;
+  };
+  const named = [];
+  if (earthData) {
+    const minPop = Math.max(15000, 150000 / Math.pow(globeZoom, 1.5));
+    for (const [lon, lat, pop, cname] of earthData.cities) {
+      if (pop < minPop) break; // sorted by size
+      const isHere = Math.abs(lat - state.place.lat) < 0.4 && Math.abs(lon - state.place.lon) < 0.6;
+      const onIsland = santa && lat > 51.3 && lat < 55.5 && lon > -10.7 && lon < -5.4;
+      const isTour = saver && saver.city && saver.city.name === cname;
+      if (globeZoom >= 3 && named.length < 12 && !isHere && !onIsland && !isTour) {
+        const q = project(lon, lat);
+        if (q.front && q.x > 20 && q.x < W - 20 && q.y > top && q.y < bottom) named.push({ q, cname, lit: sunAlt(lon, lat) > -0.833 });
+      }
+      const a = sunAlt(lon, lat);
+      if (a > -4) continue;
+      const q = project(lon, lat);
+      if (!q.front) continue;
+      const k = clamp((-a - 4) / 8, 0, 1);
+      ctx.fillStyle = `rgba(255,214,110,${0.35 + 0.6 * k})`;
+      ctx.beginPath(); ctx.arc(q.x, q.y, clamp(Math.log10(pop) - 4.6, 0.7, 2.6), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Rim catching the light
+  ctx.strokeStyle = 'rgba(255,248,234,0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+
+  // City names when zoomed in close
+  for (const { q, cname, lit } of named) {
+    if (Math.hypot(q.x - cx, q.y - cy) > R) continue;
+    ctx.font = `700 11px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = lit ? 'rgba(255,248,234,0.8)' : 'rgba(16,20,46,0.8)';
+    ctx.strokeText(cname, q.x + 5, q.y);
+    ctx.fillStyle = lit ? '#3a2f1c' : 'rgba(255,230,170,0.95)';
+    ctx.fillText(cname, q.x + 5, q.y);
+  }
+
+  // The moon: where it is overhead, and a silver thread round the half of the world where it is up
+  const mpos = moonAt(now);
+  const sublunar = (() => {
+    const [lo, la] = destination(state.place.lat, state.place.lon, 90 - mpos.altitude, mpos.azimuth * RAD);
+    return { lat: la, lon: ((lo + 540) % 360) - 180 };
+  })();
+  if (state.showMoon) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+    ctx.strokeStyle = 'rgba(214,219,234,0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    let pen = false;
+    for (let i = 0; i <= 360; i++) {
+      const [lo, la] = destination(sublunar.lat, sublunar.lon, 90, (i / 360) * Math.PI * 2);
+      const q = project(lo, la);
+      if (!q.front) { pen = false; continue; }
+      pen ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y);
+      pen = true;
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Santa: a gold trail of where he has been, presents in the towns he has visited, and his sleigh
+  if (santa) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+    ctx.strokeStyle = 'rgba(255,214,110,0.9)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    let pen = false;
+    for (let i = 1; i < santa.trail.length; i++) {
+      const a = santa.trail[i - 1], b = santa.trail[i];
+      const n = Math.max(2, Math.ceil(Math.hypot(b[0] - a[0], (b[1] - a[1]) * Math.cos(a[0] * RAD)) / 0.5));
+      for (let k = 0; k <= n; k++) {
+        const [la, lo] = slerp(a, b, k / n);
+        const q = project(lo, la);
+        if (!q.front) { pen = false; continue; }
+        pen ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y);
+        pen = true;
+      }
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const gs = clamp(R * 0.012, 4, 10);
+    santa.towns.forEach((t, i) => {
+      if (i >= santa.visited) return;
+      const q = project(t.pos[1], t.pos[0]);
+      if (q.front) paperGift(q.x, q.y, gs);
+    });
+    // the town he's in (or heading for), in bold beside its present
+    if (santa.town && globeZoom >= 3) {
+      const q = project(santa.town.pos[1], santa.town.pos[0]);
+      if (q.front) {
+        ctx.font = `800 13px ${FONT}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round'; ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(16,20,46,0.85)';
+        ctx.strokeText(santa.town.name, q.x + gs + 6, q.y + gs * 1.6);
+        ctx.fillStyle = '#ffd98a';
+        ctx.fillText(santa.town.name, q.x + gs + 6, q.y + gs * 1.6);
+      }
+    }
+    ctx.restore();
+    const sq0 = project(santa.pos[1], santa.pos[0]);
+    if (sq0.front) {
+      const ahead = project(santa.next[1], santa.next[0]);
+      const flip = ahead.front && Math.abs(ahead.x - sq0.x) > 0.5 ? ahead.x < sq0.x : false;
+      const ss0 = clamp(R * 0.022, 8, 18);
+      paperSleigh(sq0.x, sq0.y - ss0 * 0.6, ss0, flip);
+    }
+  }
+
+  // Screensaver tour: the city's name and local time on a paper card beside it
+  if (saver && saver.city && saver.city.show > 0.01) {
+    const c = saver.city;
+    const q = project(c.lon, c.lat);
+    if (q.front) {
+      ctx.save();
+      ctx.globalAlpha = c.show;
+      const time = fmtTime(now, c.tz);
+      const day = new Intl.DateTimeFormat(undefined, { timeZone: c.tz, weekday: 'long' }).format(now);
+      const daylight = sunAlt(c.lon, c.lat) > -0.833 ? 'daylight' : sunAlt(c.lon, c.lat) > -6 ? 'twilight' : 'night';
+      const f1 = `800 30px ${FONT}`, f2 = `800 46px ${FONT}`, f3 = `600 15px ${FONT}`;
+      const sub = [c.country, `${day} · ${daylight}`].filter(Boolean).join(' · ');
+      ctx.font = f1; let w = ctx.measureText(c.name).width;
+      ctx.font = f2; w = Math.max(w, ctx.measureText(time).width);
+      ctx.font = f3; w = Math.max(w, ctx.measureText(sub).width);
+      const cw = w + 44, ch = 132;
+      // card to the right of the city, or the left if that runs off screen
+      let x0 = q.x + 26;
+      if (x0 + cw > W - 20) x0 = q.x - 26 - cw;
+      const y0 = clamp(q.y - ch / 2, 20, H - ch - 20);
+      withShadow(10, 4, 0.45, () => { ctx.fillStyle = rgb(PAPER); ctx.beginPath(); ctx.roundRect(x0, y0, cw, ch, 10); ctx.fill(); });
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#3a2f1c'; ctx.font = f1; ctx.fillText(c.name, x0 + 22, y0 + 42);
+      ctx.fillStyle = '#c0582a'; ctx.font = f2; ctx.fillText(time, x0 + 20, y0 + 92);
+      ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(sub, x0 + 22, y0 + 118);
+      // pin on the city
+      withShadow(3, 1, 0.4, () => { ctx.fillStyle = SUN; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.fill(); });
+      ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Sun and moon markers. When one is round the back, a faded marker sits at the rim
+  // (or the screen's edge) in its direction.
+  const marker = (lat, lon) => {
+    const v = toView(lon, lat);
+    if (v.z >= 0) return { x: cx + v.x * R, y: cy - v.y * R, front: true };
+    const a = Math.atan2(-v.y, v.x);
+    let d = R + 22;
+    // keep it on screen
+    const lim = (lo, hi, c, dir) => (dir > 0 ? (hi - c) / dir : dir < 0 ? (lo - c) / dir : Infinity);
+    d = Math.min(d, lim(24, W - 24, cx, Math.cos(a)), lim(top + 10, bottom - 10, cy, Math.sin(a)));
+    return { x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, front: false };
+  };
+  const body = Math.max(6, Math.min(14, R * 0.035));
+  if (state.showMoon) {
+    const mm = marker(sublunar.lat, sublunar.lon);
+    const sv = toView(ss.lon, ss.lat), mv = toView(sublunar.lon, sublunar.lat);
+    const litAngle = Math.atan2(-(sv.y - mv.y), sv.x - mv.x);
+    const il = getMoonIllumination(new Date(now));
+    // (in the screensaver, off-screen markers are left out when zoomed in: they'd sit at a screen edge)
+    if (mm.front || !(saver && globeZoom > 1.3)) paperMoon(mm.x, mm.y, body * 1.1, il.fraction, litAngle, !mm.front);
+  }
+
+  // The sun, where it is overhead
+  const sq = marker(ss.lat, ss.lon);
+  ctx.save();
+  if (!sq.front) ctx.globalAlpha = saver && globeZoom > 1.3 ? 0 : 0.55;
+  if (ctx.globalAlpha > 0) {
+    const sr = body;
+    withShadow(6, 2, 0.35, () => {
+      ctx.fillStyle = SUN_RAYS;
+      ctx.beginPath();
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2, rr = i % 2 ? sr * 1.05 : sr * 1.6;
+        ctx.lineTo(sq.x + rr * Math.cos(a), sq.y + rr * Math.sin(a));
+      }
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = SUN;
+      ctx.beginPath(); ctx.arc(sq.x, sq.y, sr, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+  ctx.restore();
+
+  // The chosen place: a pin with its name
+  const pq = project(state.place.lon, state.place.lat);
+  // in the screensaver tour the city cards carry the pins, so the place's own pin steps aside
+  if (pq.front && !(saver && saver.city)) {
+    withShadow(4, 2, 0.4, () => {
+      ctx.fillStyle = SUN;
+      ctx.strokeStyle = '#3a2f1c';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(pq.x, pq.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    });
+    const f = `800 12px ${FONT}`;
+    ctx.font = f;
+    const tw = ctx.measureText(state.place.name).width + 18;
+    // (the tour's own card names it when the screensaver is stopped here)
+    const tourHere = saver && saver.city && saver.city.name === state.place.name && saver.city.show > 0.2;
+    if (!tourHere) paperTag(pq.x - tw / 2, pq.y - 22, state.place.name, rgb(PAPER), '#3a2f1c', f);
+  }
+
+  // Caption under the globe: day or night where you are, and what comes next
+  const alt = sunAt(now).altitude;
+  const name = state.place.name;
+  let text;
+  if (day.times.alwaysUp || (!day.rise && !day.set && alt > 0)) text = `Midnight sun in ${name}`;
+  else if (!day.rise && !day.set && alt <= 0) text = `Polar night in ${name}`;
+  else if (alt > -0.833) text = `Daylight in ${name}${day.set && day.set > now ? ` · sunset ${fmtTime(day.set, tz)}` : ''}`;
+  else if (alt > -6) text = `Twilight in ${name}`;
+  else {
+    // the next sunrise: today's if it is still to come, otherwise tomorrow's
+    const next = day.rise && day.rise > now ? day.rise
+      : +getTimes(new Date(now + 864e5), state.place.lat, state.place.lon).sunrise || null;
+    text = `Night in ${name}${next && next > now ? ` · sunrise ${fmtTime(next, tz)}` : ''}`;
+  }
+  const sub = `Sun overhead at ${Math.abs(ss.lat).toFixed(1)}° ${ss.lat >= 0 ? 'N' : 'S'}, ${Math.abs(ss.lon).toFixed(0)}° ${ss.lon >= 0 ? 'E' : 'W'}`;
+  const moonUp = mpos.altitude > 0;
+  const sub2 = state.showMoon ? `Moon ${moonUp ? 'up' : 'down'} in ${name} · overhead at ${Math.abs(sublunar.lat).toFixed(1)}° ${sublunar.lat >= 0 ? 'N' : 'S'}, ${Math.abs(sublunar.lon).toFixed(0)}° ${sublunar.lon >= 0 ? 'E' : 'W'}` : '';
+  // One paper card under the globe (pinned above the timeline card when zoomed in)
+  const f1 = `800 13px ${FONT}`, f2 = `600 11px ${FONT}`;
+  const lines = [[text, f1, '#3a2f1c'], [sub, f2, '#6b5d4c']];
+  if (sub2) lines.push([sub2, f2, '#4c5470']);
+  if (santa) lines.push([santaText(santa, tz), `800 12px ${FONT}`, '#b03a2e']);
+  let cw = 0;
+  for (const [t, f] of lines) { ctx.font = f; cw = Math.max(cw, ctx.measureText(t).width); }
+  cw = Math.min(cw + 24, W - 16);
+  const ch = 12 + 18 + (lines.length - 1) * 15;
+  const capTop = saver ? cy + R + 14 : Math.min(cy + R + 12, bottomInset - 14 - ch);
+  const capAlpha = saver ? clamp(1 - (globeZoom - 1.1) / 0.4, 0, 1) : 1;
+  ctx.save();
+  ctx.globalAlpha = capAlpha;
+  if (capAlpha > 0) withShadow(6, 2, 0.35, () => {
+    ctx.fillStyle = rgb(PAPER);
+    ctx.beginPath(); ctx.roundRect(cx - cw / 2, capTop, cw, ch, 8); ctx.fill();
+  });
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  lines.forEach(([t, f, col], i) => {
+    ctx.font = f;
+    ctx.fillStyle = col;
+    if (capAlpha > 0) ctx.fillText(t, cx, capTop + 15 + (i ? 18 + (i - 1) * 15 : 0), cw - 12);
+  });
+  ctx.restore();
+
+  // Paper grain over everything
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = grainPattern();
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.restore();
+
+  // Zoom and recentre buttons
+  $('globe-ctl').hidden = !!saver;
+  $('zoom-in').disabled = globeZoom >= ZOOM_MAX;
+  $('zoom-out').disabled = globeZoom <= 1;
+  $('recentre').disabled = !globeTurn && globeZoom === 1;
+  $('recentre').setAttribute('aria-label', `Back to the whole globe, centred on ${name}`);
+
+  earthView = { cx, cy, R };
+  canvas.setAttribute('aria-label', `Globe centred on ${name}: ${text}. ${sub}. ${sub2}`);
+}
+let earthView = null;
+
 /* Phones: the moon card pops up above the moon when it is tapped */
 function placeMoonPop() {
   const card = $('moon-card');
@@ -1393,6 +1919,308 @@ function openMoonPop() {
   $('moon-card').classList.add('pop');
   placeMoonPop();
 }
+/* ---------- Santa (24–25 December, Irish time) ---------- */
+/* His round of the island of Ireland: down the east coast, along the south, up the west,
+   back through the midlands, and out over Donegal. [name, lat, lon] */
+const SANTA_TOWNS = [
+  ['Derry', 55.00, -7.31], ['Coleraine', 55.13, -6.67], ['Ballymena', 54.86, -6.28], ['Belfast', 54.60, -5.93],
+  ['Lisburn', 54.52, -6.06], ['Armagh', 54.35, -6.65], ['Newry', 54.18, -6.34], ['Dundalk', 54.00, -6.41],
+  ['Drogheda', 53.72, -6.35], ['Swords', 53.46, -6.22], ['Dublin', 53.35, -6.26], ['Bray', 53.20, -6.10],
+  ['Wicklow', 52.98, -6.05], ['Gorey', 52.68, -6.29], ['Wexford', 52.34, -6.46], ['Waterford', 52.26, -7.11],
+  ['Clonmel', 52.36, -7.70], ['Cork', 51.90, -8.48], ['Kinsale', 51.71, -8.52], ['Bantry', 51.68, -9.45],
+  ['Killarney', 52.06, -9.50], ['Tralee', 52.27, -9.70], ['Limerick', 52.66, -8.63], ['Ennis', 52.84, -8.99],
+  ['Galway', 53.27, -9.06], ['Athlone', 53.42, -7.94], ['Tullamore', 53.27, -7.49], ['Portlaoise', 53.03, -7.30],
+  ['Kilkenny', 52.65, -7.24], ['Carlow', 52.84, -6.93], ['Naas', 53.22, -6.67], ['Navan', 53.65, -6.68],
+  ['Mullingar', 53.53, -7.34], ['Longford', 53.73, -7.80], ['Castlebar', 53.86, -9.29], ['Westport', 53.80, -9.52],
+  ['Ballina', 54.12, -9.16], ['Sligo', 54.28, -8.48], ['Enniskillen', 54.34, -7.63], ['Omagh', 54.60, -7.30],
+  ['Donegal', 54.65, -8.11], ['Letterkenny', 54.95, -7.73],
+];
+// Hours after midnight at the start of 24 December, Irish time
+const SANTA_LEAVES = 18, SANTA_REACHES_IRELAND = 22, SANTA_FINISHES = 30, SANTA_HOME = 33;
+const NORTH_POLE = [90, -7.31];
+
+/* Great-circle interpolation between two [lat, lon] points */
+function slerp(a, b, t) {
+  const v = ([la, lo]) => [Math.cos(la * RAD) * Math.cos(lo * RAD), Math.cos(la * RAD) * Math.sin(lo * RAD), Math.sin(la * RAD)];
+  const p = v(a), q = v(b);
+  const d = Math.acos(clamp(p[0] * q[0] + p[1] * q[1] + p[2] * q[2], -1, 1));
+  if (d < 1e-9) return [a[0], a[1]];
+  const s1 = Math.sin((1 - t) * d) / Math.sin(d), s2 = Math.sin(t * d) / Math.sin(d);
+  const x = s1 * p[0] + s2 * q[0], y = s1 * p[1] + s2 * q[1], z = s1 * p[2] + s2 * q[2];
+  return [Math.asin(clamp(z, -1, 1)) / RAD, Math.atan2(y, x) / RAD];
+}
+const easeInOut = (t) => t * t * (3 - 2 * t);
+
+/* Where Santa is at a moment: null outside 24–25 December (Irish time) */
+function santaAt(ms) {
+  const tz = 'Europe/Dublin';
+  const p = tzParts(ms, tz);
+  if (p.m !== 11 || (p.d !== 24 && p.d !== 25)) return null;
+  const base = zonedToUtc(p.y, 11, 24, 0, tz);
+  const h = (ms - base) / 36e5;
+  const at = (hours) => base + hours * 36e5;
+  const towns = SANTA_TOWNS.map(([name, lat, lon]) => ({ name, pos: [lat, lon] }));
+  const N = towns.length;
+  const slot = (SANTA_FINISHES - SANTA_REACHES_IRELAND) / N; // hours per town: half flying, half delivering
+  const info = {
+    towns, N, base,
+    leaves: at(SANTA_LEAVES), reaches: at(SANTA_REACHES_IRELAND), finishes: at(SANTA_FINISHES), home: at(SANTA_HOME),
+    arrivalAt: (i) => at(SANTA_REACHES_IRELAND + i * slot + (i ? slot / 2 : 0)),
+  };
+  const trail = [NORTH_POLE];
+  if (h < SANTA_LEAVES) return { ...info, phase: 'ready', pos: NORTH_POLE, visited: 0, trail: [], next: towns[0].pos };
+  if (h < SANTA_REACHES_IRELAND) {
+    const f = easeInOut((h - SANTA_LEAVES) / (SANTA_REACHES_IRELAND - SANTA_LEAVES));
+    const pos = slerp(NORTH_POLE, towns[0].pos, f);
+    return { ...info, phase: 'flying', pos, visited: 0, trail: [...trail, pos], next: towns[0].pos };
+  }
+  if (h < SANTA_FINISHES) {
+    const k = (h - SANTA_REACHES_IRELAND) / slot;
+    const i = Math.min(N - 1, Math.floor(k));
+    const frac = k - i;
+    for (let j = 0; j < i; j++) trail.push(towns[j].pos);
+    // the first town has no flight before it: he lands straight from the North Pole
+    const flying = i > 0 && frac < 0.5;
+    const pos = flying ? slerp(towns[i - 1].pos, towns[i].pos, easeInOut(frac / 0.5)) : towns[i].pos;
+    if (i > 0 && flying) trail.push(towns[i - 1].pos);
+    trail.push(pos);
+    const visited = flying ? i : i + 1;
+    return { ...info, phase: flying ? 'between' : 'delivering', pos, town: towns[i], visited, trail, next: towns[i].pos };
+  }
+  for (const t of towns) trail.push(t.pos);
+  if (h < SANTA_HOME) {
+    const f = easeInOut((h - SANTA_FINISHES) / (SANTA_HOME - SANTA_FINISHES));
+    const pos = slerp(towns[N - 1].pos, NORTH_POLE, f);
+    return { ...info, phase: 'returning', pos, visited: N, trail: [...trail, pos], next: NORTH_POLE };
+  }
+  return { ...info, phase: 'home', pos: NORTH_POLE, visited: N, trail: [...trail, NORTH_POLE], next: NORTH_POLE };
+}
+
+/* One line of news about Santa, in the chosen place's time zone */
+function santaText(s, tz) {
+  switch (s.phase) {
+    case 'ready': return `🎅 Santa is getting ready at the North Pole · leaves at ${fmtTime(s.leaves, tz)} on Christmas Eve`;
+    case 'flying': return `🎅 Santa is flying south from the North Pole · reaches Ireland about ${fmtTime(s.reaches, tz)}`;
+    case 'between': return `🎅 Santa is on his way to ${s.town.name} · ${s.visited} of ${s.N} towns done`;
+    case 'delivering': return `🎅 Santa is delivering presents in ${s.town.name} · ${s.visited} of ${s.N} towns`;
+    case 'returning': return `🎅 All ${s.N} towns done! Santa is flying home to the North Pole`;
+    default: return `🎅 Santa is home at the North Pole · Happy Christmas!`;
+  }
+}
+
+/* A small paper sleigh with two reindeer, facing right (flip for left) */
+function paperSleigh(x, y, s, flip) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (flip) ctx.scale(-1, 1);
+  withShadow(4, 2, 0.4, () => {
+    // harness
+    ctx.strokeStyle = '#8a6a3a';
+    ctx.lineWidth = Math.max(1, s * 0.08);
+    ctx.beginPath(); ctx.moveTo(s * 0.35, -s * 0.05); ctx.lineTo(s * 2.6, -s * 0.25); ctx.stroke();
+    // two reindeer
+    for (const rx of [s * 1.45, s * 2.45]) {
+      ctx.fillStyle = '#9a6b3f';
+      ctx.beginPath(); ctx.ellipse(rx, -s * 0.15, s * 0.42, s * 0.2, -0.1, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(rx + s * 0.45, -s * 0.42, s * 0.15, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#9a6b3f';
+      ctx.lineWidth = Math.max(1, s * 0.07);
+      ctx.beginPath();
+      ctx.moveTo(rx + s * 0.35, -s * 0.3); ctx.lineTo(rx + s * 0.42, -s * 0.38); // neck
+      ctx.moveTo(rx - s * 0.25, -s * 0.05); ctx.lineTo(rx - s * 0.4, s * 0.25);   // legs, mid-leap
+      ctx.moveTo(rx + s * 0.25, -s * 0.05); ctx.lineTo(rx + s * 0.45, s * 0.2);
+      ctx.stroke();
+      ctx.strokeStyle = '#e8d9b5';
+      ctx.beginPath(); // antlers
+      ctx.moveTo(rx + s * 0.42, -s * 0.55); ctx.lineTo(rx + s * 0.32, -s * 0.85); ctx.lineTo(rx + s * 0.2, -s * 0.9);
+      ctx.moveTo(rx + s * 0.36, -s * 0.74); ctx.lineTo(rx + s * 0.5, -s * 0.86);
+      ctx.stroke();
+    }
+    // sack of presents
+    ctx.fillStyle = '#a8865a';
+    ctx.beginPath(); ctx.ellipse(-s * 0.75, -s * 0.38, s * 0.32, s * 0.36, 0.2, 0, Math.PI * 2); ctx.fill();
+    // Santa
+    ctx.fillStyle = '#c8372d';
+    ctx.beginPath(); ctx.arc(-s * 0.15, -s * 0.42, s * 0.3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f4e9d8';
+    ctx.beginPath(); ctx.arc(-s * 0.08, -s * 0.72, s * 0.17, 0, Math.PI * 2); ctx.fill(); // face and beard
+    ctx.fillStyle = '#c8372d';
+    ctx.beginPath(); ctx.moveTo(-s * 0.25, -s * 0.8); ctx.lineTo(s * 0.1, -s * 0.84); ctx.lineTo(-s * 0.2, -s * 1.08); ctx.fill(); // hat
+    // sleigh body and runner
+    ctx.fillStyle = '#b8282a';
+    ctx.beginPath(); ctx.roundRect(-s, -s * 0.3, s * 1.35, s * 0.55, s * 0.18); ctx.fill();
+    ctx.strokeStyle = '#e0b040';
+    ctx.lineWidth = Math.max(1.2, s * 0.1);
+    ctx.beginPath(); ctx.moveTo(-s * 1.05, s * 0.4); ctx.lineTo(s * 0.35, s * 0.4); ctx.quadraticCurveTo(s * 0.65, s * 0.4, s * 0.6, s * 0.05); ctx.stroke();
+  });
+  ctx.restore();
+}
+
+/* A little wrapped present */
+function paperGift(x, y, s) {
+  withShadow(2, 1, 0.35, () => {
+    ctx.fillStyle = '#c8372d';
+    ctx.fillRect(x - s / 2, y - s / 2, s, s);
+  });
+  ctx.fillStyle = '#e8c04a';
+  ctx.fillRect(x - s * 0.1, y - s / 2, s * 0.2, s);
+  ctx.fillRect(x - s / 2, y - s * 0.1, s, s * 0.2);
+}
+let santaFollow = false;
+
+/* ---------- Screensaver ---------- */
+/* A world tour: fly to a city, zoom in, show its name and local time, zoom out, move on */
+const IE = 'Ireland', NI = 'Northern Ireland', TOWN = 12; // closer zoom for towns near each other
+const SAVER_TOUR = [
+  // Round Ireland: east, north, down the west coast, Kerry, then the south
+  ['Dublin', IE, 53.35, -6.26, 'Europe/Dublin', TOWN],
+  ['Athlone', IE, 53.42, -7.94, 'Europe/Dublin', TOWN],
+  ['Navan', IE, 53.65, -6.68, 'Europe/Dublin', TOWN],
+  ['Drogheda', IE, 53.72, -6.35, 'Europe/Dublin', TOWN],
+  ['Dundalk', IE, 54.00, -6.40, 'Europe/Dublin', TOWN],
+  ['Belfast', NI, 54.60, -5.93, 'Europe/London', TOWN],
+  ['Letterkenny', IE, 54.95, -7.73, 'Europe/Dublin', TOWN],
+  ['Westport', IE, 53.80, -9.52, 'Europe/Dublin', TOWN],
+  ['Galway', IE, 53.27, -9.05, 'Europe/Dublin', TOWN],
+  ['Ennis', IE, 52.84, -8.98, 'Europe/Dublin', TOWN],
+  ['Shannon', IE, 52.70, -8.87, 'Europe/Dublin', TOWN],
+  ['Kilrush', IE, 52.64, -9.48, 'Europe/Dublin', TOWN],
+  ['Adare', IE, 52.56, -8.79, 'Europe/Dublin', TOWN],
+  ['Killorglin', IE, 52.11, -9.78, 'Europe/Dublin', TOWN],
+  ['Cahersiveen', IE, 51.95, -10.22, 'Europe/Dublin', TOWN],
+  ['Kinsale', IE, 51.71, -8.52, 'Europe/Dublin', TOWN],
+  ['Cork', IE, 51.90, -8.47, 'Europe/Dublin', TOWN],
+  ['Waterford', IE, 52.26, -7.11, 'Europe/Dublin', TOWN],
+  // Across Europe
+  ['London', 'United Kingdom', 51.51, -0.13, 'Europe/London'],
+  ['Brussels', 'Belgium', 50.85, 4.35, 'Europe/Brussels'],
+  ['Paris', 'France', 48.86, 2.35, 'Europe/Paris'],
+  ['Lyon', 'France', 45.76, 4.84, 'Europe/Paris'],
+  ['Munich', 'Germany', 48.14, 11.58, 'Europe/Berlin'],
+  ['Rome', 'Italy', 41.90, 12.50, 'Europe/Rome'],
+  ['Kyiv', 'Ukraine', 50.45, 30.52, 'Europe/Kiev'],
+  ['Istanbul', 'Türkiye', 41.01, 28.98, 'Europe/Istanbul'],
+  // Africa, Asia and the Pacific
+  ['Cairo', 'Egypt', 30.04, 31.24, 'Africa/Cairo'],
+  ['Nairobi', 'Kenya', -1.29, 36.82, 'Africa/Nairobi'],
+  ['Cape Town', 'South Africa', -33.92, 18.42, 'Africa/Johannesburg'],
+  ['Dubai', 'United Arab Emirates', 25.20, 55.27, 'Asia/Dubai'],
+  ['Mumbai', 'India', 19.08, 72.88, 'Asia/Kolkata'],
+  ['Bangkok', 'Thailand', 13.76, 100.50, 'Asia/Bangkok'],
+  ['Singapore', 'Singapore', 1.35, 103.82, 'Asia/Singapore'],
+  ['Beijing', 'China', 39.90, 116.40, 'Asia/Shanghai'],
+  ['Tokyo', 'Japan', 35.68, 139.69, 'Asia/Tokyo'],
+  ['Sydney', 'Australia', -33.87, 151.21, 'Australia/Sydney'],
+  ['Auckland', 'New Zealand', -36.85, 174.76, 'Pacific/Auckland'],
+  ['Honolulu', 'Hawaii, USA', 21.31, -157.86, 'Pacific/Honolulu'],
+  // The Americas
+  ['San Francisco', 'USA', 37.77, -122.42, 'America/Los_Angeles'],
+  ['Los Angeles', 'USA', 34.05, -118.24, 'America/Los_Angeles'],
+  ['Mexico City', 'Mexico', 19.43, -99.13, 'America/Mexico_City'],
+  ['Atlanta', 'USA', 33.75, -84.39, 'America/New_York'],
+  ['New York', 'USA', 40.71, -74.01, 'America/New_York'],
+  ['Rio de Janeiro', 'Brazil', -22.91, -43.17, 'America/Sao_Paulo'],
+  ['Buenos Aires', 'Argentina', -34.60, -58.38, 'America/Argentina/Buenos_Aires'],
+  // Back across the Atlantic: the Algarve and Spain's Mediterranean coast
+  ['Faro', 'Algarve, Portugal', 37.02, -7.93, 'Europe/Lisbon', TOWN],
+  ['Lagos', 'Algarve, Portugal', 37.10, -8.67, 'Europe/Lisbon', TOWN],
+  ['Málaga', 'Spain', 36.72, -4.42, 'Europe/Madrid'],
+  ['Valencia', 'Spain', 39.47, -0.38, 'Europe/Madrid'],
+  ['Barcelona', 'Spain', 41.39, 2.17, 'Europe/Madrid'],
+  // Iceland, then over the top of the world
+  ['Reykjavík', 'Iceland', 64.15, -21.94, 'Atlantic/Reykjavik', TOWN],
+  ['Ísafjörður', 'Iceland', 66.07, -23.12, 'Atlantic/Reykjavik', TOWN],
+  ['Akureyri', 'Iceland', 65.68, -18.09, 'Atlantic/Reykjavik', TOWN],
+  // no time zone of its own: every line of longitude meets there, so it shows UTC
+  ['North Pole', 'Arctic Ocean · UTC', 90, 0, 'UTC'],
+];
+const SAVER_STOP = 30;  // seconds per city
+const SAVER_ZOOM = 6;   // zoom for a city; towns near each other get TOWN
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+/* The tour starts each lap at the chosen place */
+function saverStops() {
+  const pl = state.place;
+  const short = pl.name.split(',')[0];
+  const known = SAVER_TOUR.find(([n]) => n === short);
+  const home = known || [pl.name, '', pl.lat, pl.lon, pl.tz];
+  return [home, ...SAVER_TOUR.filter((c) => c !== known)];
+}
+/* Angle between two places, in degrees */
+function arcDeg(a, b) {
+  const p1 = a[0] * RAD, p2 = b[0] * RAD, dl = (b[1] - a[1]) * RAD;
+  return Math.acos(clamp(Math.sin(p1) * Math.sin(p2) + Math.cos(p1) * Math.cos(p2) * Math.cos(dl), -1, 1)) / RAD;
+}
+function saverFrame(now) {
+  if (!saver) return;
+  saver.raf = requestAnimationFrame(saverFrame);
+  if (now - saver.last < 33) return; // about 30 frames a second is plenty
+  saver.last = now;
+  const t = Math.max(0, (now - saver.start) / 1000); // the first frame's clock can be a touch before the start
+  // While Santa's out on Christmas Eve, the screensaver follows him instead
+  const sa = santaAt(selectedInstant());
+  if (sa && ['flying', 'between', 'delivering', 'returning'].includes(sa.phase)) {
+    const p = (t % 120) / 120;
+    const z = 1 + 5 * (smooth(0.15, 0.35, p) - smooth(0.75, 0.95, p));
+    globeZoom = z;
+    globeTurn = { lat: clamp(sa.pos[0] + (8 * Math.sin(t / 41)) / z, -80, 80), lon: sa.pos[1] + (20 * Math.sin(t / 67)) / z };
+    saver.city = null;
+    render();
+    return;
+  }
+  const stops = saverStops();
+  const k = Math.floor(t / SAVER_STOP);
+  const p = (t % SAVER_STOP) / SAVER_STOP;
+  const from = stops[(k + stops.length - 1) % stops.length], to = stops[k % stops.length];
+  const zFrom = from[5] || SAVER_ZOOM, zTo = to[5] || SAVER_ZOOM;
+  // Each stop starts with the hop from the last one. A long hop pulls right out to the whole
+  // globe; a short one (the next town along) only eases back a little and glides across.
+  const d = arcDeg([from[2], from[3]], [to[2], to[3]]);
+  const zMid = Math.max(1, Math.min(zFrom, zTo) / (1 + d / 3));
+  const out = smooth(0, 0.14, p), back = smooth(0.24, 0.42, p);
+  const z = k === 0 && t < SAVER_STOP
+    ? 1 + (zTo - 1) * smooth(0.2, 0.42, p)                       // the very start: in from the whole globe
+    : out < 1 ? zFrom + (zMid - zFrom) * out : zMid + (zTo - zMid) * back;
+  const fly = k === 0 && t < SAVER_STOP ? 1 : easeInOut(smooth(0.06, 0.34, p));
+  const [la, lo] = slerp([from[2], from[3]], [to[2], to[3]], fly);
+  globeZoom = z;
+  // a gentle drift round the city while close in
+  globeTurn = { lat: clamp(la + (2.5 * Math.sin(t / 9)) / z, -88, 88), lon: lo + (4 * Math.sin(t / 13)) / z };
+  saver.city = { name: to[0], country: to[1], lat: to[2], lon: to[3], tz: to[4], show: smooth(0.42, 0.5, p) - smooth(0.9, 0.98, p) };
+  render();
+}
+function startSaver(manual) {
+  if (saver) return;
+  stopPlay();
+  dismissIntro();
+  closeMoonPop();
+  saver = { start: performance.now(), manual, prevView: state.view, raf: 0, last: 0, startX: null, startY: null };
+  state.live = true;
+  syncToNow();
+  document.documentElement.classList.add('saver');
+  if (manual) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    const hint = $('saver-hint');
+    hint.hidden = false;
+    hint.classList.remove('gone');
+    setTimeout(() => hint.classList.add('gone'), 3000);
+    setTimeout(() => { hint.hidden = true; }, 4000);
+  }
+  refresh();
+  saver.raf = requestAnimationFrame(saverFrame);
+}
+function stopSaver() {
+  if (!saver) return;
+  cancelAnimationFrame(saver.raf);
+  state.view = saver.prevView;
+  saver = null;
+  globeZoom = 1;
+  globeTurn = null;
+  document.documentElement.classList.remove('saver');
+  $('saver-hint').hidden = true;
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  refresh();
+}
+
 /* Welcome card: goes when dismissed or as soon as the page is used */
 function dismissIntro() {
   const el = $('intro');
@@ -1470,6 +2298,22 @@ function updateUI() {
   playLabel.textContent = state.playing ? 'Pause' : 'Play year';
   $('play').setAttribute('aria-label', state.playing ? 'Pause' : 'Play year');
   $('play').setAttribute('aria-pressed', String(!!state.playing));
+
+  // Sky / Earth switch
+  for (const b of document.querySelectorAll('.view-switch button')) b.setAttribute('aria-pressed', String(b.dataset.view === state.view));
+  document.documentElement.classList.toggle('earth-view', state.view === 'earth' && !TV);
+
+  // Christmas: Santa tracker button
+  {
+    const sa = santaAt(now);
+    const btn = $('santa-btn');
+    btn.hidden = !sa;
+    if (sa) {
+      const earth = state.view === 'earth';
+      btn.textContent = !earth ? '🎅 Track Santa' : santaFollow ? '🎅 Following Santa' : '🎅 Follow Santa';
+      btn.setAttribute('aria-pressed', String(earth && santaFollow));
+    }
+  }
 
   // Phone summary line
   $('mini-live').hidden = !state.live;
@@ -1560,6 +2404,8 @@ function setDate(y, m, d) {
 }
 
 function setPlace(place) {
+  globeTurn = null;
+  globeZoom = 1;
   const wasLive = state.live;
   state.place = place;
   day = null; refs = null;
@@ -1726,6 +2572,21 @@ function bind() {
     refresh();
   };
   canvas.addEventListener('pointerdown', (e) => {
+    dismissIntro();
+    if (state.view === 'earth') {
+      // Earth view: one finger turns the globe, two pinch to zoom
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      canvas.setPointerCapture(e.pointerId);
+      if (touches.size === 2) {
+        const [a, b] = [...touches.values()];
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: globeZoom };
+        globeDrag = null;
+      } else if (touches.size === 1) {
+        globeDrag = { x: e.clientX, y: e.clientY, from: globeTurn || { lat: state.place.lat, lon: state.place.lon } };
+        if (santaFollow) { santaFollow = false; updateUI(); }
+      }
+      return;
+    }
     if (isPhone() && moonSpot) {
       const r = canvas.getBoundingClientRect();
       if (Math.hypot(e.clientX - r.left - moonSpot.x, e.clientY - r.top - moonSpot.y) < 28) { openMoonPop(); return; }
@@ -1760,9 +2621,88 @@ function bind() {
   $('ctl-close').addEventListener('click', () => setControlsOpen(false));
   $('mini-play').addEventListener('click', () => $('play').click());
   $('mini-now').addEventListener('click', () => $('now').click());
-  canvas.addEventListener('pointermove', (e) => { if (dragging) pick(e); });
-  canvas.addEventListener('pointerup', () => { dragging = false; releaseBubble('time'); });
-  canvas.addEventListener('pointercancel', () => { dragging = false; releaseBubble('time'); });
+  canvas.addEventListener('pointermove', (e) => {
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && touches.size >= 2) {
+      const [a, b] = [...touches.values()];
+      setGlobeZoom(pinch.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.d));
+      return;
+    }
+    if (globeDrag && earthView) {
+      const k = 1 / RAD / earthView.R;
+      globeTurn = {
+        lat: clamp(globeDrag.from.lat + (e.clientY - globeDrag.y) * k, -85, 85),
+        lon: ((globeDrag.from.lon - (e.clientX - globeDrag.x) * k + 540) % 360) - 180,
+      };
+      render();
+      return;
+    }
+    if (dragging) pick(e);
+  });
+  const endDrag = (e) => {
+    touches.delete(e.pointerId);
+    if (touches.size < 2) pinch = null;
+    dragging = false; globeDrag = null; releaseBubble('time');
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('dblclick', () => { if (state.view === 'earth') { globeTurn = null; globeZoom = 1; render(); } });
+  $('recentre').addEventListener('click', () => { globeTurn = null; globeZoom = 1; santaFollow = false; refresh(); });
+  $('zoom-in').addEventListener('click', () => setGlobeZoom(globeZoom * 1.6));
+  $('zoom-out').addEventListener('click', () => setGlobeZoom(globeZoom / 1.6));
+  // Mouse wheel or trackpad: zoom the globe
+  canvas.addEventListener('wheel', (e) => {
+    if (state.view !== 'earth') return;
+    e.preventDefault();
+    setGlobeZoom(globeZoom * Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+
+  // Screensaver: start from the Place card; any input ends it (after a moment's grace)
+  $('start-saver').addEventListener('click', () => { openCard(false); startSaver(true); });
+  $('saver-chip').addEventListener('click', () => startSaver(true));
+  const saverInput = (e) => {
+    if (!saver) return;
+    if (!saver.manual) { if (e.type === 'keydown' && e.key === 'Escape') stopSaver(); return; }
+    if (performance.now() - saver.start < 1000) return;
+    if (e.type === 'pointermove') {
+      if (saver.startX === null) { saver.startX = e.clientX; saver.startY = e.clientY; return; }
+      if (Math.hypot(e.clientX - saver.startX, e.clientY - saver.startY) < 12) return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    stopSaver();
+  };
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) window.addEventListener(type, saverInput, { capture: true, passive: false });
+  document.addEventListener('fullscreenchange', () => { if (saver && saver.manual && !document.fullscreenElement && performance.now() - saver.start > 1000) stopSaver(); });
+
+  // Christmas: switch to the globe and follow Santa round Ireland
+  $('santa-btn').addEventListener('click', () => {
+    dismissIntro();
+    const sa = santaAt(selectedInstant());
+    if (!sa) return;
+    if (state.view !== 'earth') { state.view = 'earth'; saveSettings(); santaFollow = true; }
+    else santaFollow = !santaFollow;
+    if (santaFollow) {
+      // close in over Ireland while he's delivering; further out while he's flying
+      globeZoom = ['between', 'delivering'].includes(sa.phase) ? ZOOM_MAX : ['flying', 'returning'].includes(sa.phase) ? 2.2 : 1.6;
+    } else {
+      globeTurn = null;
+      globeZoom = 1;
+    }
+    refresh();
+  });
+
+  // Sky / Earth switch
+  for (const b of document.querySelectorAll('.view-switch button')) {
+    b.addEventListener('click', () => {
+      state.view = b.dataset.view;
+      globeTurn = null;
+      santaFollow = false;
+      closeMoonPop();
+      saveSettings();
+      refresh();
+    });
+  }
 
   const ro = new ResizeObserver(() => { if (day) render(); });
   for (const el of [canvas, $('hud-top'), $('hud-bottom')]) ro.observe(el);
@@ -1785,3 +2725,4 @@ if (TV) {
 syncToNow();
 bind();
 refresh();
+if (SAVER_URL) startSaver(false);
