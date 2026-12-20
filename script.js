@@ -16,7 +16,7 @@ const PRESETS = [
   { id: 'kyiv', name: 'Kyiv', lat: 50.45, lon: 30.52, tz: 'Europe/Kiev' },
   { id: 'reykjavik', name: 'Reykjavík', lat: 64.15, lon: -21.94, tz: 'Atlantic/Reykjavik' },
   { id: 'tromso', name: 'Tromsø', lat: 69.65, lon: 18.96, tz: 'Europe/Oslo' },
-  { id: 'svalbard', name: 'Longyearbyen, Svalbard', lat: 78.22, lon: 15.65, tz: 'Arctic/Longyearbyen' },
+  { id: 'svalbard', name: 'Svalbard', lat: 78.22, lon: 15.65, tz: 'Arctic/Longyearbyen' },
   { id: 'newyork', name: 'New York', lat: 40.71, lon: -74.01, tz: 'America/New_York' },
   { id: 'losangeles', name: 'Los Angeles', lat: 34.05, lon: -118.24, tz: 'America/Los_Angeles' },
   { id: 'quito', name: 'Quito (equator)', lat: -0.18, lon: -78.47, tz: 'America/Guayaquil' },
@@ -559,7 +559,11 @@ function paperShape(W, top, bottom, seed, amp, len) {
   ctx.closePath();
 }
 
+/* The screensaver and TV mode run on slow TV chips: no blurred shadows, no paper grain,
+   and a lower canvas resolution, so they stay smooth */
+const lowPower = () => !!saver || TV;
 function withShadow(blur, offY, alpha, fn) {
+  if (lowPower()) { fn(); return; }
   ctx.save();
   ctx.shadowColor = `rgba(20,14,8,${alpha})`;
   ctx.shadowBlur = blur;
@@ -673,7 +677,7 @@ function paperMoon(x, y, r, fraction, litAngle, faded) {
 let view = null;
 
 function render() {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = lowPower() ? Math.min(window.devicePixelRatio || 1, 1.25) : window.devicePixelRatio || 1;
   const W = canvas.clientWidth;
   const H = canvas.clientHeight;
   // Fit the sky between the top cards and the bottom controls
@@ -849,8 +853,10 @@ function render() {
   // Paper grain over everything drawn so far
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = grainPattern();
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!lowPower()) {
+    ctx.fillStyle = grainPattern();
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   ctx.restore();
 
   // Path below the horizon, faint stitches
@@ -1440,7 +1446,10 @@ function prepRings(rings) {
     let rad = 0;
     for (const v of vs) rad = Math.max(rad, Math.acos(clamp(v[0] * c[0] + v[1] * c[1] + v[2] * c[2], -1, 1)));
     const mean = sum / pts.length;
-    return { pts, c, rad, icy: mean < -60 || (mean > 70 && pts.length > 20) };
+    // each point as a unit vector, so drawing a frame needs no trig per point
+    const v = new Float32Array(vs.length * 3);
+    vs.forEach((u, i) => { v[i * 3] = u[0]; v[i * 3 + 1] = u[1]; v[i * 3 + 2] = u[2]; });
+    return { pts, v, c, rad, icy: mean < -60 || (mean > 70 && pts.length > 20) };
   });
 }
 function loadEarthData() {
@@ -1566,9 +1575,10 @@ function renderEarth(W, H, topInset, bottomInset) {
 
   // Land: cut-paper shapes; the icy ones (Antarctica, Greenland) in white paper
   if (earthData) {
-    const rings = globeZoom >= 2 && earthDetail ? earthDetail : earthData.land;
+    const rings = globeZoom >= (lowPower() ? 3 : 2) && earthDetail ? earthDetail : earthData.land;
     // the point at the middle of the view, as a unit vector
     const vc = [cp0 * Math.cos(l0), cp0 * Math.sin(l0), sp0];
+    const cl0 = Math.cos(l0), sl0 = Math.sin(l0);
     // how far from the middle (radians) is still on screen
     const reach = Math.min(Math.PI / 2, Math.asin(clamp(Math.hypot(W, H) / 2 / R, 0, 1)) + 0.05);
     for (const icy of [false, true]) {
@@ -1577,7 +1587,19 @@ function renderEarth(W, H, topInset, bottomInset) {
         if (rg.icy !== icy) continue;
         const d = Math.acos(clamp(rg.c[0] * vc[0] + rg.c[1] * vc[1] + rg.c[2] * vc[2], -1, 1));
         if (d - rg.rad > reach) continue;
-        rg.pts.forEach(([lon, lat], i) => { const q = project(lon, lat); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); });
+        // rotate each point's unit vector into view (same result as project(), without trig)
+        const v = rg.v, n = v.length;
+        let px = 0, py = 0;
+        for (let i = 0; i < n; i += 3) {
+          const u = v[i] * cl0 + v[i + 1] * sl0;
+          let x = v[i + 1] * cl0 - v[i] * sl0;
+          let y = cp0 * v[i + 2] - sp0 * u;
+          if (sp0 * v[i + 2] + cp0 * u < 0) { const k = 1 / (Math.hypot(x, y) || 1); x *= k; y *= k; }
+          const qx = cx + x * R, qy = cy - y * R;
+          if (!i) { ctx.moveTo(qx, qy); px = qx; py = qy; continue; }
+          if (Math.abs(qx - px) + Math.abs(qy - py) < 1.2) continue; // under a pixel: not worth a point
+          ctx.lineTo(qx, qy); px = qx; py = qy;
+        }
         ctx.closePath();
       }
       withShadow(5, 2, 0.3, () => {
@@ -1663,6 +1685,7 @@ function renderEarth(W, H, topInset, bottomInset) {
   const named = [];
   if (earthData) {
     const minPop = Math.max(15000, 150000 / Math.pow(globeZoom, 1.5));
+    const lights = [[], [], []];
     for (const [lon, lat, pop, cname] of earthData.cities) {
       if (pop < minPop) break; // sorted by size
       const isHere = Math.abs(lat - state.place.lat) < 0.4 && Math.abs(lon - state.place.lon) < 0.6;
@@ -1677,9 +1700,17 @@ function renderEarth(W, H, topInset, bottomInset) {
       const q = project(lon, lat);
       if (!q.front) continue;
       const k = clamp((-a - 4) / 8, 0, 1);
-      ctx.fillStyle = `rgba(255,214,110,${0.35 + 0.6 * k})`;
-      ctx.beginPath(); ctx.arc(q.x, q.y, clamp(Math.log10(pop) - 4.6, 0.7, 2.6), 0, Math.PI * 2); ctx.fill();
+      const r = clamp(Math.log10(pop) - 4.6, 0.7, 2.6);
+      lights[Math.min(2, Math.floor(k * 3))].push(q.x, q.y, r);
     }
+    // drawn in three batches by brightness rather than one fill per city
+    lights.forEach((pts, b) => {
+      if (!pts.length) return;
+      ctx.fillStyle = `rgba(255,214,110,${0.45 + 0.25 * b})`;
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 3) { ctx.moveTo(pts[i] + pts[i + 2], pts[i + 1]); ctx.arc(pts[i], pts[i + 1], pts[i + 2], 0, Math.PI * 2); }
+      ctx.fill();
+    });
   }
   ctx.restore();
 
@@ -1918,8 +1949,10 @@ function renderEarth(W, H, topInset, bottomInset) {
   // Paper grain over everything
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = grainPattern();
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!lowPower()) {
+    ctx.fillStyle = grainPattern();
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   ctx.restore();
 
   // Zoom and recentre buttons
@@ -2103,69 +2136,47 @@ let santaFollow = false;
 
 /* ---------- Screensaver ---------- */
 /* A world tour: fly to a city, zoom in, show its name and local time, zoom out, move on */
-const IE = 'Ireland', NI = 'Northern Ireland', TOWN = 12; // closer zoom for towns near each other
+const TOWN = 12; // closer zoom for towns near each other
 const SAVER_TOUR = [
-  // Round Ireland: east, north, down the west coast, Kerry, then the south
-  ['Dublin', IE, 53.35, -6.26, 'Europe/Dublin', TOWN],
-  ['Athlone', IE, 53.42, -7.94, 'Europe/Dublin', TOWN],
-  ['Navan', IE, 53.65, -6.68, 'Europe/Dublin', TOWN],
-  ['Drogheda', IE, 53.72, -6.35, 'Europe/Dublin', TOWN],
-  ['Dundalk', IE, 54.00, -6.40, 'Europe/Dublin', TOWN],
-  ['Belfast', NI, 54.60, -5.93, 'Europe/London', TOWN],
-  ['Letterkenny', IE, 54.95, -7.73, 'Europe/Dublin', TOWN],
-  ['Westport', IE, 53.80, -9.52, 'Europe/Dublin', TOWN],
-  ['Galway', IE, 53.27, -9.05, 'Europe/Dublin', TOWN],
-  ['Ennis', IE, 52.84, -8.98, 'Europe/Dublin', TOWN],
-  ['Shannon', IE, 52.70, -8.87, 'Europe/Dublin', TOWN],
-  ['Kilrush', IE, 52.64, -9.48, 'Europe/Dublin', TOWN],
-  ['Adare', IE, 52.56, -8.79, 'Europe/Dublin', TOWN],
-  ['Killorglin', IE, 52.11, -9.78, 'Europe/Dublin', TOWN],
-  ['Cahersiveen', IE, 51.95, -10.22, 'Europe/Dublin', TOWN],
-  ['Kinsale', IE, 51.71, -8.52, 'Europe/Dublin', TOWN],
-  ['Cork', IE, 51.90, -8.47, 'Europe/Dublin', TOWN],
-  ['Waterford', IE, 52.26, -7.11, 'Europe/Dublin', TOWN],
-  // Across Europe
-  ['London', 'United Kingdom', 51.51, -0.13, 'Europe/London'],
-  ['Brussels', 'Belgium', 50.85, 4.35, 'Europe/Brussels'],
-  ['Paris', 'France', 48.86, 2.35, 'Europe/Paris'],
-  ['Lyon', 'France', 45.76, 4.84, 'Europe/Paris'],
-  ['Munich', 'Germany', 48.14, 11.58, 'Europe/Berlin'],
-  ['Rome', 'Italy', 41.90, 12.50, 'Europe/Rome'],
-  ['Kyiv', 'Ukraine', 50.45, 30.52, 'Europe/Kiev'],
-  ['Istanbul', 'Türkiye', 41.01, 28.98, 'Europe/Istanbul'],
-  // Africa, Asia and the Pacific
-  ['Cairo', 'Egypt', 30.04, 31.24, 'Africa/Cairo'],
-  ['Nairobi', 'Kenya', -1.29, 36.82, 'Africa/Nairobi'],
-  ['Cape Town', 'South Africa', -33.92, 18.42, 'Africa/Johannesburg'],
-  ['Dubai', 'United Arab Emirates', 25.20, 55.27, 'Asia/Dubai'],
-  ['Mumbai', 'India', 19.08, 72.88, 'Asia/Kolkata'],
+  // Ordered so every hop is a long one (53° or more, most near 90°): the globe swings
+  // right round between stops rather than creeping across one region
+  ['Dublin', 'Ireland', 53.35, -6.26, 'Europe/Dublin'],
   ['Bangkok', 'Thailand', 13.76, 100.50, 'Asia/Bangkok'],
-  ['Singapore', 'Singapore', 1.35, 103.82, 'Asia/Singapore'],
-  ['Beijing', 'China', 39.90, 116.40, 'Asia/Shanghai'],
-  ['Tokyo', 'Japan', 35.68, 139.69, 'Asia/Tokyo'],
-  ['Sydney', 'Australia', -33.87, 151.21, 'Australia/Sydney'],
-  ['Auckland', 'New Zealand', -36.85, 174.76, 'Pacific/Auckland'],
-  ['Honolulu', 'Hawaii, USA', 21.31, -157.86, 'Pacific/Honolulu'],
-  // The Americas
-  ['San Francisco', 'USA', 37.77, -122.42, 'America/Los_Angeles'],
-  ['Los Angeles', 'USA', 34.05, -118.24, 'America/Los_Angeles'],
-  ['Mexico City', 'Mexico', 19.43, -99.13, 'America/Mexico_City'],
-  ['Atlanta', 'USA', 33.75, -84.39, 'America/New_York'],
-  ['New York', 'USA', 40.71, -74.01, 'America/New_York'],
-  ['Rio de Janeiro', 'Brazil', -22.91, -43.17, 'America/Sao_Paulo'],
-  ['Buenos Aires', 'Argentina', -34.60, -58.38, 'America/Argentina/Buenos_Aires'],
-  // Back across the Atlantic: the Algarve and Spain's Mediterranean coast
-  ['Faro', 'Algarve, Portugal', 37.02, -7.93, 'Europe/Lisbon', TOWN],
-  ['Lagos', 'Algarve, Portugal', 37.10, -8.67, 'Europe/Lisbon', TOWN],
   ['Málaga', 'Spain', 36.72, -4.42, 'Europe/Madrid'],
-  ['Valencia', 'Spain', 39.47, -0.38, 'Europe/Madrid'],
-  ['Barcelona', 'Spain', 41.39, 2.17, 'Europe/Madrid'],
-  // Iceland, then over the top of the world
-  ['Reykjavík', 'Iceland', 64.15, -21.94, 'Atlantic/Reykjavik', TOWN],
-  ['Ísafjörður', 'Iceland', 66.07, -23.12, 'Atlantic/Reykjavik', TOWN],
-  ['Akureyri', 'Iceland', 65.68, -18.09, 'Atlantic/Reykjavik', TOWN],
-  // no time zone of its own: every line of longitude meets there, so it shows UTC
   ['North Pole', 'Arctic Ocean · UTC', 90, 0, 'UTC'],
+  ['Nairobi', 'Kenya', -1.29, 36.82, 'Africa/Nairobi'],
+  ['London', 'United Kingdom', 51.51, -0.13, 'Europe/London'],
+  ['Honolulu', 'Hawaii, USA', 21.31, -157.86, 'Pacific/Honolulu'],
+  ['Reykjavík', 'Iceland', 64.15, -21.94, 'Atlantic/Reykjavik', TOWN],
+  ['Dubai', 'United Arab Emirates', 25.20, 55.27, 'Asia/Dubai'],
+  ['Ísafjörður', 'Iceland', 66.07, -23.12, 'Atlantic/Reykjavik', TOWN],
+  ['Mumbai', 'India', 19.08, 72.88, 'Asia/Kolkata'],
+  ['Lagos', 'Algarve, Portugal', 37.10, -8.67, 'Europe/Lisbon', TOWN],
+  ['Beijing', 'China', 39.90, 116.40, 'Asia/Shanghai'],
+  ['Faro', 'Algarve, Portugal', 37.02, -7.93, 'Europe/Lisbon', TOWN],
+  ['Atlanta', 'USA', 33.75, -84.39, 'America/New_York'],
+  ['Cairo', 'Egypt', 30.04, 31.24, 'Africa/Cairo'],
+  ['New York', 'USA', 40.71, -74.01, 'America/New_York'],
+  ['Istanbul', 'Türkiye', 41.01, 28.98, 'Europe/Istanbul'],
+  ['Sydney', 'Australia', -33.87, 151.21, 'Australia/Sydney'],
+  ['Kyiv', 'Ukraine', 50.45, 30.52, 'Europe/Kiev'],
+  ['Auckland', 'New Zealand', -36.85, 174.76, 'Pacific/Auckland'],
+  ['Akureyri', 'Iceland', 65.68, -18.09, 'Atlantic/Reykjavik', TOWN],
+  ['Rio de Janeiro', 'Brazil', -22.91, -43.17, 'America/Sao_Paulo'],
+  ['Brussels', 'Belgium', 50.85, 4.35, 'Europe/Brussels'],
+  ['Cape Town', 'South Africa', -33.92, 18.42, 'Africa/Johannesburg'],
+  ['Paris', 'France', 48.86, 2.35, 'Europe/Paris'],
+  ['Buenos Aires', 'Argentina', -34.60, -58.38, 'America/Argentina/Buenos_Aires'],
+  ['Barcelona', 'Spain', 41.39, 2.17, 'Europe/Madrid'],
+  ['Singapore', 'Singapore', 1.35, 103.82, 'Asia/Singapore'],
+  ['Lyon', 'France', 45.76, 4.84, 'Europe/Paris'],
+  ['Los Angeles', 'USA', 34.05, -118.24, 'America/Los_Angeles'],
+  ['Munich', 'Germany', 48.14, 11.58, 'Europe/Berlin'],
+  ['Mexico City', 'Mexico', 19.43, -99.13, 'America/Mexico_City'],
+  ['Rome', 'Italy', 41.90, 12.50, 'Europe/Rome'],
+  ['San Francisco', 'USA', 37.77, -122.42, 'America/Los_Angeles'],
+  ['Valencia', 'Spain', 39.47, -0.38, 'Europe/Madrid'],
+  ['Tokyo', 'Japan', 35.68, 139.69, 'Asia/Tokyo'],
 ];
 const SAVER_STOP = 30;  // seconds per city
 const SAVER_ZOOM = 6;   // zoom for a city; towns near each other get TOWN
