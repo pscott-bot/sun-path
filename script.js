@@ -1449,8 +1449,33 @@ function prepRings(rings) {
     // each point as a unit vector, so drawing a frame needs no trig per point
     const v = new Float32Array(vs.length * 3);
     vs.forEach((u, i) => { v[i * 3] = u[0]; v[i * 3 + 1] = u[1]; v[i * 3 + 2] = u[2]; });
-    return { pts, v, c, rad, icy: mean < -60 || (mean > 70 && pts.length > 20) };
+    // The outline flattened onto a plane (stereographic, from the point opposite its centre),
+    // so ringContains() can tell whether a point lies inside it
+    const e1 = Math.abs(c[2]) < 0.9 ? [-c[1], c[0], 0] : [0, -c[2], c[1]];
+    const k1 = Math.hypot(...e1); e1[0] /= k1; e1[1] /= k1; e1[2] /= k1;
+    const e2 = [c[1] * e1[2] - c[2] * e1[1], c[2] * e1[0] - c[0] * e1[2], c[0] * e1[1] - c[1] * e1[0]];
+    const flat = new Float32Array(vs.length * 2);
+    vs.forEach((u, i) => {
+      const s = 1 / (1 + u[0] * c[0] + u[1] * c[1] + u[2] * c[2]);
+      flat[i * 2] = (u[0] * e1[0] + u[1] * e1[1] + u[2] * e1[2]) * s;
+      flat[i * 2 + 1] = (u[0] * e2[0] + u[1] * e2[1] + u[2] * e2[2]) * s;
+    });
+    return { pts, v, c, rad, e1, e2, flat, icy: mean < -60 || (mean > 70 && pts.length > 20) };
   });
+}
+/* Does an outline (from prepRings) enclose the point at unit vector u? */
+function ringContains(rg, u) {
+  const { c, e1, e2, flat } = rg;
+  const s = 1 / (1 + u[0] * c[0] + u[1] * c[1] + u[2] * c[2]);
+  if (!isFinite(s) || s > 1e6) return false;
+  const x = (u[0] * e1[0] + u[1] * e1[1] + u[2] * e1[2]) * s;
+  const y = (u[0] * e2[0] + u[1] * e2[1] + u[2] * e2[2]) * s;
+  let inside = false;
+  for (let i = 0, n = flat.length, j = n - 2; i < n; j = i, i += 2) {
+    const xi = flat[i], yi = flat[i + 1], xj = flat[j], yj = flat[j + 1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }
 function loadEarthData() {
   if (earthData || earthLoading) return;
@@ -1589,18 +1614,27 @@ function renderEarth(W, H, topInset, bottomInset) {
         if (d - rg.rad > reach) continue;
         // rotate each point's unit vector into view (same result as project(), without trig)
         const v = rg.v, n = v.length;
-        let px = 0, py = 0;
+        let px = 0, py = 0, x0 = 0, y0 = 0, area = 0;
         for (let i = 0; i < n; i += 3) {
           const u = v[i] * cl0 + v[i + 1] * sl0;
           let x = v[i + 1] * cl0 - v[i] * sl0;
           let y = cp0 * v[i + 2] - sp0 * u;
           if (sp0 * v[i + 2] + cp0 * u < 0) { const k = 1 / (Math.hypot(x, y) || 1); x *= k; y *= k; }
           const qx = cx + x * R, qy = cy - y * R;
-          if (!i) { ctx.moveTo(qx, qy); px = qx; py = qy; continue; }
+          if (!i) { ctx.moveTo(qx, qy); px = x0 = qx; py = y0 = qy; continue; }
           if (Math.abs(qx - px) + Math.abs(qy - py) < 1.2) continue; // under a pixel: not worth a point
-          ctx.lineTo(qx, qy); px = qx; py = qy;
+          ctx.lineTo(qx, qy); area += px * qy - qx * py; px = qx; py = qy;
         }
         ctx.closePath();
+        // Points round the back are pushed out to the rim. If the land also covers the point
+        // straight behind the globe, that outline wraps right round the rim and would fill the
+        // sea instead of the land: a whole-rim circle the other way round puts it right.
+        if (Math.PI - d < rg.rad && ringContains(rg, [-vc[0], -vc[1], -vc[2]])) {
+          area += px * y0 - x0 * py;
+          ctx.moveTo(cx + R, cy);
+          ctx.arc(cx, cy, R, 0, Math.PI * 2, area > 0);
+          ctx.closePath();
+        }
       }
       withShadow(5, 2, 0.3, () => {
         ctx.fillStyle = icy ? rgb([238, 240, 236]) : rgb([126, 172, 104]);
