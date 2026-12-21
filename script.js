@@ -2232,8 +2232,7 @@ function weatherText(w) {
 /* A world tour: fly to a city, zoom in, show its name and local time, zoom out, move on */
 const TOWN = 12; // closer zoom for towns near each other
 const SAVER_TOUR = [
-  // Ordered so every hop is a long one (53° or more, most near 90°): the globe swings
-  // right round between stops rather than creeping across one region
+  // Visited in a fresh random order each lap (see saverStop), always with long hops
   ['Dublin', 'Ireland', 53.35, -6.26, 'Europe/Dublin'],
   ['Bangkok', 'Thailand', 13.76, 100.50, 'Asia/Bangkok'],
   ['Málaga', 'Spain', 36.72, -4.42, 'Europe/Madrid'],
@@ -2284,6 +2283,35 @@ function saverStops() {
   const home = known || [hn, hc.join(', '), pl.lat, pl.lon, pl.tz];
   return [home, ...SAVER_TOUR.filter((c) => c !== known)];
 }
+/* The k-th stop of the tour. Each lap starts at the chosen place, then visits the rest in a
+   new random order, every hop a long one where it can be, so the globe swings right round
+   between stops rather than creeping across one region. */
+const SAVER_MIN_HOP = 50; // degrees
+function saverStop(k) {
+  const seq = saver.seq || (saver.seq = []);
+  while (seq.length <= k) {
+    // a few random tries, keeping the one whose shortest hop is longest
+    let best = null, bestMin = -1;
+    for (let tries = 0; tries < 40 && bestMin < SAVER_MIN_HOP; tries++) {
+      const [home, ...rest] = saverStops();
+      const lap = [home];
+      let prev = home, min = 180;
+      while (rest.length) {
+        const far = rest.filter((c) => arcDeg([prev[2], prev[3]], [c[2], c[3]]) >= SAVER_MIN_HOP);
+        // when nothing far is left, take the farthest
+        const pick = far.length ? far[Math.floor(Math.random() * far.length)]
+          : rest.reduce((a, b) => (arcDeg([prev[2], prev[3]], [b[2], b[3]]) > arcDeg([prev[2], prev[3]], [a[2], a[3]]) ? b : a));
+        min = Math.min(min, arcDeg([prev[2], prev[3]], [pick[2], pick[3]]));
+        rest.splice(rest.indexOf(pick), 1);
+        lap.push(pick);
+        prev = pick;
+      }
+      if (min > bestMin) { best = lap; bestMin = min; }
+    }
+    seq.push(...best);
+  }
+  return seq[k];
+}
 /* Angle between two places, in degrees */
 function arcDeg(a, b) {
   const p1 = a[0] * RAD, p2 = b[0] * RAD, dl = (b[1] - a[1]) * RAD;
@@ -2306,10 +2334,9 @@ function saverFrame(now) {
     render();
     return;
   }
-  const stops = saverStops();
   const k = Math.floor(t / SAVER_STOP);
   const p = (t % SAVER_STOP) / SAVER_STOP;
-  const from = stops[(k + stops.length - 1) % stops.length], to = stops[k % stops.length];
+  const to = saverStop(k), from = k ? saverStop(k - 1) : to;
   const zFrom = from[5] || SAVER_ZOOM, zTo = to[5] || SAVER_ZOOM;
   // Each stop starts with the hop from the last one. A long hop pulls right out to the whole
   // globe; a short one (the next town along) only eases back a little and glides across.
