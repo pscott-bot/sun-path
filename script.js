@@ -1862,7 +1862,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     }
   }
 
-  // Screensaver tour: the city's name and local time on a paper card beside it
+  // Screensaver tour: a paper card beside the city with its name, country, local time and weather
   if (saver && saver.city && saver.city.show > 0.01) {
     const c = saver.city;
     const q = project(c.lon, c.lat);
@@ -1871,13 +1871,18 @@ function renderEarth(W, H, topInset, bottomInset) {
       ctx.globalAlpha = c.show;
       const time = fmtTime(now, c.tz);
       const day = new Intl.DateTimeFormat(undefined, { timeZone: c.tz, weekday: 'long' }).format(now);
-      const daylight = sunAlt(c.lon, c.lat) > -0.833 ? 'daylight' : sunAlt(c.lon, c.lat) > -6 ? 'twilight' : 'night';
-      const f1 = `800 30px ${FONT}`, f2 = `800 46px ${FONT}`, f3 = `600 15px ${FONT}`;
-      const sub = [c.country, `${day} · ${daylight}`].filter(Boolean).join(' · ');
+      const wx = weatherText(cityWeather(c.lat, c.lon));
+      const f1 = `800 30px ${FONT}`, f2 = `800 46px ${FONT}`, f3 = `600 15px ${FONT}`, f4 = `700 19px ${FONT}`;
       ctx.font = f1; let w = ctx.measureText(c.name).width;
-      ctx.font = f2; w = Math.max(w, ctx.measureText(time).width);
-      ctx.font = f3; w = Math.max(w, ctx.measureText(sub).width);
-      const cw = w + 44, ch = 132;
+      ctx.font = f2; const tw = ctx.measureText(time).width;
+      ctx.font = f3; w = Math.max(w, tw + 10 + ctx.measureText(day).width, c.country ? ctx.measureText(c.country).width : 0);
+      ctx.font = f4; w = Math.max(w, ctx.measureText(wx).width);
+      // lines: name, country, time (with the weekday beside it), weather
+      let y = 42;
+      const yCountry = c.country ? (y += 24) : 0;
+      const yTime = (y += 50);
+      const yWx = wx ? (y += 30) : 0;
+      const cw = w + 44, ch = y + 22;
       // card to the right of the city, or the left if that runs off screen
       let x0 = q.x + 26;
       if (x0 + cw > W - 20) x0 = q.x - 26 - cw;
@@ -1885,8 +1890,10 @@ function renderEarth(W, H, topInset, bottomInset) {
       withShadow(10, 4, 0.45, () => { ctx.fillStyle = rgb(PAPER); ctx.beginPath(); ctx.roundRect(x0, y0, cw, ch, 10); ctx.fill(); });
       ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = '#3a2f1c'; ctx.font = f1; ctx.fillText(c.name, x0 + 22, y0 + 42);
-      ctx.fillStyle = '#c0582a'; ctx.font = f2; ctx.fillText(time, x0 + 20, y0 + 92);
-      ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(sub, x0 + 22, y0 + 118);
+      if (c.country) { ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(c.country, x0 + 22, y0 + yCountry); }
+      ctx.fillStyle = '#c0582a'; ctx.font = f2; ctx.fillText(time, x0 + 20, y0 + yTime);
+      ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(day, x0 + 20 + tw + 10, y0 + yTime);
+      if (wx) { ctx.fillStyle = '#3a2f1c'; ctx.font = f4; ctx.fillText(wx, x0 + 22, y0 + yWx); }
       // pin on the city
       withShadow(3, 1, 0.4, () => { ctx.fillStyle = SUN; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.fill(); });
       ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
@@ -2185,6 +2192,42 @@ function paperGift(x, y, s) {
 }
 let santaFollow = false;
 
+/* ---------- Weather for the screensaver's city cards: Open-Meteo (free, no key) ---------- */
+const WEATHER_API = 'https://api.open-meteo.com/v1/forecast';
+const WEATHER_FRESH = 20 * 60e3; // refetch after 20 minutes
+const weatherCache = new Map();  // 'lat,lon' -> { temp, code, at } or { pending: true }
+const WMO = [
+  [[0], 'Clear'], [[1], 'Mostly clear'], [[2], 'Partly cloudy'], [[3], 'Cloudy'], [[45, 48], 'Fog'],
+  [[51, 53, 55], 'Drizzle'], [[56, 57], 'Freezing drizzle'], [[61], 'Light rain'], [[63], 'Rain'], [[65], 'Heavy rain'],
+  [[66, 67], 'Freezing rain'], [[71], 'Light snow'], [[73], 'Snow'], [[75], 'Heavy snow'], [[77], 'Snow grains'],
+  [[80, 81], 'Showers'], [[82], 'Heavy showers'], [[85, 86], 'Snow showers'], [[95], 'Thunderstorm'], [[96, 99], 'Thunderstorm, hail'],
+];
+const weatherName = (code) => (WMO.find(([cs]) => cs.includes(code)) || [0, ''])[1];
+const useF = /^en-(US|LR|LIB)$|^en-(BS|BZ|KY|PW)$/i.test(navigator.language || '');
+/* Fetch now if missing or stale; returns what we have (or null) */
+function cityWeather(lat, lon) {
+  const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const w = weatherCache.get(key);
+  if (w && (w.pending || Date.now() - w.at < WEATHER_FRESH)) return w.pending ? w.last || null : w;
+  weatherCache.set(key, { pending: true, last: w && !w.pending ? w : null, at: Date.now() });
+  const url = `${WEATHER_API}?latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}&current=temperature_2m,weather_code`;
+  fetch(url)
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((d) => weatherCache.set(key, { temp: d.current.temperature_2m, code: d.current.weather_code, at: Date.now() }))
+    .catch(() => {
+      // try again in a couple of minutes, keeping any older reading meanwhile
+      const old = weatherCache.get(key);
+      weatherCache.set(key, { pending: true, last: old && old.last, at: Date.now() });
+      setTimeout(() => { if (weatherCache.get(key)?.pending) weatherCache.delete(key); }, 120e3);
+    });
+  return w && !w.pending ? w : null;
+}
+function weatherText(w) {
+  if (!w) return '';
+  const t = useF ? `${Math.round(w.temp * 9 / 5 + 32)}°F` : `${Math.round(w.temp)}°C`;
+  return [t, weatherName(w.code)].filter(Boolean).join(' · ');
+}
+
 /* ---------- Screensaver ---------- */
 /* A world tour: fly to a city, zoom in, show its name and local time, zoom out, move on */
 const TOWN = 12; // closer zoom for towns near each other
@@ -2237,7 +2280,8 @@ function saverStops() {
   const pl = state.place;
   const short = pl.name.split(',')[0];
   const known = SAVER_TOUR.find(([n]) => n === short);
-  const home = known || [pl.name, '', pl.lat, pl.lon, pl.tz];
+  const [hn, ...hc] = pl.name.split(',').map((x) => x.trim());
+  const home = known || [hn, hc.join(', '), pl.lat, pl.lon, pl.tz];
   return [home, ...SAVER_TOUR.filter((c) => c !== known)];
 }
 /* Angle between two places, in degrees */
@@ -2301,6 +2345,7 @@ function startSaver(manual) {
     setTimeout(() => { hint.hidden = true; }, 4000);
   }
   refresh();
+  for (const c of saverStops()) cityWeather(c[2], c[3]); // so the cards have it when they show
   saver.raf = requestAnimationFrame(saverFrame);
 }
 function stopSaver() {
