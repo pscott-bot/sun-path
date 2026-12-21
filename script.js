@@ -1613,26 +1613,43 @@ function renderEarth(W, H, topInset, bottomInset) {
         const d = Math.acos(clamp(rg.c[0] * vc[0] + rg.c[1] * vc[1] + rg.c[2] * vc[2], -1, 1));
         if (d - rg.rad > reach) continue;
         // rotate each point's unit vector into view (same result as project(), without trig)
+        // Points round the back are pushed out to the rim, and runs of them follow the rim
+        // (a straight line between two rim points could cut right across the globe)
         const v = rg.v, n = v.length;
-        let px = 0, py = 0, x0 = 0, y0 = 0, area = 0;
+        const wrap = (t) => t - Math.round(t / (2 * Math.PI)) * 2 * Math.PI;
+        let px = 0, py = 0, back = false, ba = 0, pa = 0, a0 = 0, back0 = false, sweep = 0;
+        const rimTo = (a) => { // along the rim from angle ba to a, the short way
+          const dA = wrap(a - ba);
+          ctx.arc(cx, cy, R, -ba, -(ba + dA), dA > 0);
+          sweep += dA; ba = pa = ba + dA;
+          px = cx + Math.cos(ba) * R; py = cy - Math.sin(ba) * R;
+        };
         for (let i = 0; i < n; i += 3) {
           const u = v[i] * cl0 + v[i + 1] * sl0;
           let x = v[i + 1] * cl0 - v[i] * sl0;
           let y = cp0 * v[i + 2] - sp0 * u;
-          if (sp0 * v[i + 2] + cp0 * u < 0) { const k = 1 / (Math.hypot(x, y) || 1); x *= k; y *= k; }
+          const behind = sp0 * v[i + 2] + cp0 * u < 0;
+          if (behind) { const k = 1 / (Math.hypot(x, y) || 1); x *= k; y *= k; }
+          const a = Math.atan2(y, x);
           const qx = cx + x * R, qy = cy - y * R;
-          if (!i) { ctx.moveTo(qx, qy); px = x0 = qx; py = y0 = qy; continue; }
-          if (Math.abs(qx - px) + Math.abs(qy - py) < 1.2) continue; // under a pixel: not worth a point
-          ctx.lineTo(qx, qy); area += px * qy - qx * py; px = qx; py = qy;
+          if (!i) { ctx.moveTo(qx, qy); px = qx; py = qy; back = back0 = behind; ba = pa = a0 = a; continue; }
+          if (behind && back) {
+            if (Math.abs(wrap(a - ba)) * R >= 1.2) rimTo(a); // under a pixel: not worth a point
+            continue;
+          }
+          if (Math.abs(qx - px) + Math.abs(qy - py) < 1.2) continue;
+          ctx.lineTo(qx, qy);
+          sweep += wrap(a - pa); pa = a; px = qx; py = qy;
+          back = behind; if (behind) ba = a;
         }
+        if (back && back0) rimTo(a0); else sweep += wrap(a0 - pa);
         ctx.closePath();
-        // Points round the back are pushed out to the rim. If the land also covers the point
-        // straight behind the globe, that outline wraps right round the rim and would fill the
-        // sea instead of the land: a whole-rim circle the other way round puts it right.
-        if (Math.PI - d < rg.rad && ringContains(rg, [-vc[0], -vc[1], -vc[2]])) {
-          area += px * y0 - x0 * py;
+        // If the land also covers the point straight behind the globe, its outline wraps right
+        // round the rim and would fill the sea instead of the land: a whole-rim circle the
+        // other way round puts it right
+        if (Math.PI - d < rg.rad && Math.abs(sweep) > Math.PI && ringContains(rg, [-vc[0], -vc[1], -vc[2]])) {
           ctx.moveTo(cx + R, cy);
-          ctx.arc(cx, cy, R, 0, Math.PI * 2, area > 0);
+          ctx.arc(cx, cy, R, 0, Math.PI * 2, sweep < 0);
           ctx.closePath();
         }
       }
