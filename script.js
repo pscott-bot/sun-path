@@ -10,6 +10,8 @@ const SAVER_URL = new URLSearchParams(location.search).has('screensaver');
 let saver = null; // { start, manual, prevView, raf, last, startX, startY }
 
 const PRESETS = [
+  // The first is where everyone starts until they choose somewhere else
+  { id: 'skerries', name: 'Skerries', lat: 53.58, lon: -6.11, tz: 'Europe/Dublin' },
   { id: 'dublin', name: 'Dublin', lat: 53.35, lon: -6.26, tz: 'Europe/Dublin' },
   { id: 'london', name: 'London', lat: 51.51, lon: -0.13, tz: 'Europe/London' },
   // 'Europe/Kiev' rather than 'Europe/Kyiv': older browsers and TV WebViews only know the old name
@@ -111,10 +113,13 @@ const isPhone = () => matchMedia('(max-width: 860px)').matches;
 function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem('sun-path') || '{}'); } catch { /* ignore */ }
+  // Dublin used to be the default, so a Dublin saved back then moves to the new one (once: a
+  // Dublin chosen since is saved with a start of 'skerries', and stays)
+  if (saved.placeId === 'dublin' && saved.start !== PRESETS[0].id) saved.placeId = PRESETS[0].id;
   const preset = PRESETS.find((p) => p.id === saved.placeId);
   if (preset) state.place = { ...preset };
   else if (saved.place && Number.isFinite(saved.place.lat)) state.place = saved.place;
-  else state.place = { ...(PRESETS.find((p) => p.tz === DEVICE_TZ) || PRESETS[0]) };
+  else state.place = { ...PRESETS[0] };
   if (saved.facing) state.facing = saved.facing;
   if (typeof saved.showRefs === 'boolean') state.showRefs = saved.showRefs;
   if (typeof saved.showAnalemma === 'boolean') state.showAnalemma = saved.showAnalemma;
@@ -157,7 +162,7 @@ function syncAddress() {
 }
 function saveSettings() {
   const { place, facing, showRefs, showAnalemma, showMoon, showTides, speed, view } = state;
-  const data = { facing, showRefs, showAnalemma, showMoon, showTides, speed, view };
+  const data = { facing, showRefs, showAnalemma, showMoon, showTides, speed, view, start: PRESETS[0].id };
   if (PRESETS.some((p) => p.id === place.id)) data.placeId = place.id;
   else data.place = place;
   try { localStorage.setItem('sun-path', JSON.stringify(data)); } catch { /* ignore */ }
@@ -1500,6 +1505,13 @@ const ZOOM_MAX = 12;
 let picked = null;   // Earth view: the city whose card is open { name, country, lat, lon, tz }
 let cardBox = null;  // where that card was last drawn, for its close button
 let cityLabels = []; // names on the globe, for tapping: { x, y, w, city }
+/* Towns always named once zoomed in, however small: [name, country, lat, lon, tz, name on the left?] */
+const HOME_TOWNS = [
+  ['Skerries', 'Ireland', 53.58, -6.11, 'Europe/Dublin', false], // named in place of Dublin, which is too close to fit both
+  ['Cork', 'Ireland', 51.90, -8.48, 'Europe/Dublin', true],
+  ['Galway', 'Ireland', 53.27, -9.06, 'Europe/Dublin', true],
+  ['Letterkenny', 'Ireland', 54.95, -7.73, 'Europe/Dublin', true],
+];
 /* A row of earthData.cities as a card's city */
 const rowCity = ([lon, lat, , name, ci, zi]) => ({ name, country: earthData.countries[ci] || '', lat, lon, tz: earthData.zones[zi] || 'UTC' });
 const tourCity = ([name, country, lat, lon, tz]) => ({ name, country, lat, lon, tz });
@@ -1508,7 +1520,7 @@ const sameSpot = (a, b) => Math.abs(a.lat - b.lat) < 0.4 && Math.abs(a.lon - b.l
 function placeCity() {
   const { name, lat, lon, tz } = state.place;
   const [short, ...rest] = name.split(',').map((x) => x.trim());
-  const tour = SAVER_TOUR.find((c) => c[0] === short);
+  const tour = [...SAVER_TOUR, ...HOME_TOWNS].find((c) => c[0] === short);
   const near = earthData && earthData.cities.find((c) => sameSpot({ lat, lon }, { lat: c[1], lon: c[0] }));
   let country = rest.join(', ') || (tour ? tour[1] : near ? rowCity(near).country : '');
   if (country.startsWith(`${short}, `)) country = country.slice(short.length + 2); // "Svalbard, Norway"
@@ -1517,6 +1529,8 @@ function placeCity() {
 /* The city at a point on the canvas: a name first, then the nearest dot, bigger cities favoured */
 function cityAt(x, y, reach) {
   if (!earthView || !earthData) return null;
+  const pin = earthView.project(state.place.lon, state.place.lat);
+  if (pin.front && Math.hypot(pin.x - x, pin.y - y) < 7) return placeCity();
   for (const l of cityLabels) if (x > l.x - 6 && x < l.x + l.w + 6 && Math.abs(y - l.y) < 12) return l.city;
   let best = null, bestScore = Infinity;
   const consider = (lat, lon, pop, make) => {
@@ -1528,6 +1542,7 @@ function cityAt(x, y, reach) {
   };
   consider(state.place.lat, state.place.lon, 1e8, placeCity);
   for (const c of SAVER_TOUR) consider(c[2], c[3], 2e7, () => tourCity(c));
+  if (globeZoom >= 2) for (const c of HOME_TOWNS) consider(c[2], c[3], 2e5, () => tourCity(c));
   const minPop = cityMinPop();
   for (const c of earthData.cities) {
     if (c[2] < minPop) break; // sorted by size
@@ -1779,6 +1794,15 @@ function renderEarth(W, H, topInset, bottomInset) {
   const named = [];
   const cardCity = saver ? saver.city : picked; // the card names it, so its label steps aside
   if (earthData) {
+    if (globeZoom >= 3 && !santa) { // (Santa's own towns and presents cover Ireland while he is out)
+      for (const t of HOME_TOWNS) {
+        const [cname, , lat, lon, , left] = t;
+        if (Math.hypot(state.place.lat - lat, state.place.lon - lon) < 0.1 || (cardCity && cardCity.name === cname)) continue;
+        const q = project(lon, lat);
+        if (q.front && q.x > 20 && q.x < W - 20 && q.y > top && q.y < bottom) named.push({ q, cname, city: tourCity(t), left, lit: sunAlt(lon, lat) > -0.833 });
+      }
+    }
+    const homeCount = named.length;
     const minPop = cityMinPop();
     const lights = [[], [], []];
     for (const row of earthData.cities) {
@@ -1787,9 +1811,9 @@ function renderEarth(W, H, topInset, bottomInset) {
       const isHere = Math.abs(lat - state.place.lat) < 0.4 && Math.abs(lon - state.place.lon) < 0.6;
       const onIsland = santa && lat > 51.3 && lat < 55.5 && lon > -10.7 && lon < -5.4;
       const isTour = cardCity && cardCity.name === cname && sameSpot(cardCity, { lat, lon });
-      if (globeZoom >= 3 && named.length < 12 && !isHere && !onIsland && !isTour) {
+      if (globeZoom >= 3 && named.length < 12 + homeCount && !isHere && !onIsland && !isTour && cname !== 'Dublin' && !HOME_TOWNS.some((t) => t[0] === cname)) {
         const q = project(lon, lat);
-        if (q.front && q.x > 20 && q.x < W - 20 && q.y > top && q.y < bottom) named.push({ q, cname, row, lit: sunAlt(lon, lat) > -0.833 });
+        if (q.front && q.x > 20 && q.x < W - 20 && q.y > top && q.y < bottom) named.push({ q, cname, city: rowCity(row), lit: sunAlt(lon, lat) > -0.833 });
       }
       const a = sunAlt(lon, lat);
       if (a > -4) continue;
@@ -1826,7 +1850,7 @@ function renderEarth(W, H, topInset, bottomInset) {
   }
 
   // City names when zoomed in close
-  for (const { q, cname, row, lit } of named) {
+  for (const { q, cname, city, left, lit } of named) {
     if (Math.hypot(q.x - cx, q.y - cy) > R) continue;
     ctx.font = `700 11px ${FONT}`;
     ctx.textAlign = 'left';
@@ -1834,10 +1858,11 @@ function renderEarth(W, H, topInset, bottomInset) {
     ctx.lineJoin = 'round';
     ctx.lineWidth = 3;
     ctx.strokeStyle = lit ? 'rgba(255,248,234,0.8)' : 'rgba(16,20,46,0.8)';
-    ctx.strokeText(cname, q.x + 5, q.y);
+    const tw = ctx.measureText(cname).width, tx = left ? q.x - 5 - tw : q.x + 5;
+    ctx.strokeText(cname, tx, q.y);
     ctx.fillStyle = lit ? '#3a2f1c' : 'rgba(255,230,170,0.95)';
-    ctx.fillText(cname, q.x + 5, q.y);
-    cityLabels.push({ x: q.x, y: q.y, w: ctx.measureText(cname).width + 5, city: rowCity(row) });
+    ctx.fillText(cname, tx, q.y);
+    cityLabels.push({ x: left ? tx : q.x, y: q.y, w: tw + 5, city });
   }
 
   // The moon: where it is overhead, and a silver thread round the half of the world where it is up
@@ -2039,8 +2064,12 @@ function renderEarth(W, H, topInset, bottomInset) {
     // (the tour's own card names it when the screensaver is stopped here)
     const tourHere = saver && saver.city && saver.city.name === state.place.name && saver.city.show > 0.2;
     if (!tourHere && !(picked && picked.here)) {
-      paperTag(pq.x - tw / 2, pq.y - 22, state.place.name, rgb(PAPER), '#3a2f1c', f);
-      cityLabels.unshift({ x: pq.x - tw / 2, y: pq.y - 22, w: tw, city: placeCity() });
+      // above the pin, or shifted to one side if that would cover another city's name
+      const spots = [[pq.x - tw / 2, pq.y - 22], [pq.x - 2, pq.y - 22], [pq.x + 2 - tw, pq.y - 22], [pq.x - tw / 2, pq.y + 22], [pq.x - 2, pq.y + 22]];
+      const clear = ([x, y]) => !cityLabels.some((l) => x < l.x + l.w + 4 && x + tw > l.x - 4 && Math.abs(y - l.y) < 17);
+      const [tx, ty] = spots.find(clear) || spots[0];
+      paperTag(tx, ty, state.place.name, rgb(PAPER), '#3a2f1c', f);
+      cityLabels.unshift({ x: tx, y: ty, w: tw, city: placeCity() });
     }
   }
 
@@ -2366,9 +2395,10 @@ function saverStops() {
   const pl = state.place;
   const short = pl.name.split(',')[0];
   const known = SAVER_TOUR.find(([n]) => n === short);
-  const [hn, ...hc] = pl.name.split(',').map((x) => x.trim());
-  const home = known || [hn, hc.join(', '), pl.lat, pl.lon, pl.tz];
-  return [home, ...SAVER_TOUR.filter((c) => c !== known)];
+  const c0 = placeCity();
+  const home = known || [c0.name, c0.country, pl.lat, pl.lon, pl.tz];
+  // (a stop right beside the chosen place is left out: Dublin, when that is Skerries)
+  return [home, ...SAVER_TOUR.filter((c) => c !== known && !sameSpot(pl, { lat: c[2], lon: c[3] }))];
 }
 /* The k-th stop of the tour. Each lap starts at the chosen place, then visits the rest in a
    new random order, every hop a long one where it can be, so the globe swings right round
