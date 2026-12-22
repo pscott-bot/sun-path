@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- .NET Framework 4.8 is part of Windows 10 and 11, so the .scr needs no runtime installed -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>SunPath</AssemblyName>
+    <RootNamespace>SunPathSaver</RootNamespace>
+    <AssemblyTitle>Sun Path</AssemblyTitle>
+    <Product>Sun Path</Product>
+    <Version>1.0.0</Version>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <LangVersion>latest</LangVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <DebugType>none</DebugType>
+    <WebDir>$(MSBuildProjectDirectory)/../</WebDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2792.45" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <!-- Everything goes inside the one file: the website (one folder up) and the WebView2 libraries -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(WebDir)index.html" LogicalName="web/index.html" />
+    <EmbeddedResource Include="$(WebDir)script.js" LogicalName="web/script.js" />
+    <EmbeddedResource Include="$(WebDir)styles.css" LogicalName="web/styles.css" />
+    <EmbeddedResource Include="$(WebDir)assets/*" LogicalName="web/assets/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="EmbedWebView2" AfterTargets="ResolvePackageAssets" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)/lib/net462/Microsoft.Web.WebView2.Core.dll" LogicalName="lib/Microsoft.Web.WebView2.Core.dll" />
+      <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)/lib/net462/Microsoft.Web.WebView2.WinForms.dll" LogicalName="lib/Microsoft.Web.WebView2.WinForms.dll" />
+      <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)/runtimes/win-x64/native/WebView2Loader.dll" LogicalName="lib/x64/WebView2Loader.dll" />
+      <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)/runtimes/win-x86/native/WebView2Loader.dll" LogicalName="lib/x86/WebView2Loader.dll" />
+      <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)/runtimes/win-arm64/native/WebView2Loader.dll" LogicalName="lib/arm64/WebView2Loader.dll" />
+    </ItemGroup>
+  </Target>
+
+  <!-- A Windows screensaver is an ordinary program with a .scr ending -->
+  <Target Name="MakeScr" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(MSBuildProjectDirectory)/dist/SunPath.scr" />
+  </Target>
+</Project>
