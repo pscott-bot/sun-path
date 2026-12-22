@@ -1480,9 +1480,9 @@ function ringContains(rg, u) {
 function loadEarthData() {
   if (earthData || earthLoading) return;
   earthLoading = true;
-  fetch('assets/earth.json')
+  fetch('assets/earth.json?v=20261222a')
     .then((r) => r.json())
-    .then((d) => { earthData = { land: prepRings(d.land), cities: d.cities }; if (state.view === 'earth') render(); })
+    .then((d) => { earthData = { land: prepRings(d.land), cities: d.cities, countries: d.countries || [], zones: d.zones || [] }; if (state.view === 'earth') render(); })
     .catch(() => { earthLoading = false; });
 }
 function loadEarthDetail() {
@@ -1497,6 +1497,49 @@ function loadEarthDetail() {
 let globeTurn = null;
 let globeZoom = 1;
 const ZOOM_MAX = 12;
+let picked = null;   // Earth view: the city whose card is open { name, country, lat, lon, tz }
+let cardBox = null;  // where that card was last drawn, for its close button
+let cityLabels = []; // names on the globe, for tapping: { x, y, w, city }
+/* A row of earthData.cities as a card's city */
+const rowCity = ([lon, lat, , name, ci, zi]) => ({ name, country: earthData.countries[ci] || '', lat, lon, tz: earthData.zones[zi] || 'UTC' });
+const tourCity = ([name, country, lat, lon, tz]) => ({ name, country, lat, lon, tz });
+const sameSpot = (a, b) => Math.abs(a.lat - b.lat) < 0.4 && Math.abs(a.lon - b.lon) < 0.6;
+/* The chosen place as a card's city, with its country where we know it */
+function placeCity() {
+  const { name, lat, lon, tz } = state.place;
+  const [short, ...rest] = name.split(',').map((x) => x.trim());
+  const tour = SAVER_TOUR.find((c) => c[0] === short);
+  const near = earthData && earthData.cities.find((c) => sameSpot({ lat, lon }, { lat: c[1], lon: c[0] }));
+  let country = rest.join(', ') || (tour ? tour[1] : near ? rowCity(near).country : '');
+  if (country.startsWith(`${short}, `)) country = country.slice(short.length + 2); // "Svalbard, Norway"
+  return { name: short, country, lat, lon, tz, here: true };
+}
+/* The city at a point on the canvas: a name first, then the nearest dot, bigger cities favoured */
+function cityAt(x, y, reach) {
+  if (!earthView || !earthData) return null;
+  for (const l of cityLabels) if (x > l.x - 6 && x < l.x + l.w + 6 && Math.abs(y - l.y) < 12) return l.city;
+  let best = null, bestScore = Infinity;
+  const consider = (lat, lon, pop, make) => {
+    const q = earthView.project(lon, lat);
+    if (!q.front) return;
+    const d = Math.hypot(q.x - x, q.y - y);
+    const score = d - 4 * Math.log10(pop / 1e4);
+    if (d <= reach && score < bestScore) { bestScore = score; best = make; }
+  };
+  consider(state.place.lat, state.place.lon, 1e8, placeCity);
+  for (const c of SAVER_TOUR) consider(c[2], c[3], 2e7, () => tourCity(c));
+  const minPop = cityMinPop();
+  for (const c of earthData.cities) {
+    if (c[2] < minPop) break; // sorted by size
+    consider(c[1], c[0], c[2], () => rowCity(c));
+  }
+  return best && best();
+}
+const cityMinPop = () => Math.max(15000, 150000 / Math.pow(globeZoom, 1.5));
+function pickCity(city) {
+  picked = city;
+  render();
+}
 function setGlobeZoom(z) {
   globeZoom = clamp(z, 1, ZOOM_MAX);
   if (state.view === 'earth') render();
@@ -1734,17 +1777,19 @@ function renderEarth(W, H, topInset, bottomInset) {
     return Math.asin(Math.sin(p) * sd + Math.cos(p) * cd * Math.cos((lon - ss.lon) * RAD)) / RAD;
   };
   const named = [];
+  const cardCity = saver ? saver.city : picked; // the card names it, so its label steps aside
   if (earthData) {
-    const minPop = Math.max(15000, 150000 / Math.pow(globeZoom, 1.5));
+    const minPop = cityMinPop();
     const lights = [[], [], []];
-    for (const [lon, lat, pop, cname] of earthData.cities) {
+    for (const row of earthData.cities) {
+      const [lon, lat, pop, cname] = row;
       if (pop < minPop) break; // sorted by size
       const isHere = Math.abs(lat - state.place.lat) < 0.4 && Math.abs(lon - state.place.lon) < 0.6;
       const onIsland = santa && lat > 51.3 && lat < 55.5 && lon > -10.7 && lon < -5.4;
-      const isTour = saver && saver.city && saver.city.name === cname;
+      const isTour = cardCity && cardCity.name === cname && sameSpot(cardCity, { lat, lon });
       if (globeZoom >= 3 && named.length < 12 && !isHere && !onIsland && !isTour) {
         const q = project(lon, lat);
-        if (q.front && q.x > 20 && q.x < W - 20 && q.y > top && q.y < bottom) named.push({ q, cname, lit: sunAlt(lon, lat) > -0.833 });
+        if (q.front && q.x > 20 && q.x < W - 20 && q.y > top && q.y < bottom) named.push({ q, cname, row, lit: sunAlt(lon, lat) > -0.833 });
       }
       const a = sunAlt(lon, lat);
       if (a > -4) continue;
@@ -1770,8 +1815,18 @@ function renderEarth(W, H, topInset, bottomInset) {
   ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
 
+  // Dots for cities to tap: the tour's at any zoom, and every one that is named
+  cityLabels = [];
+  if (!saver && !TV) {
+    ctx.fillStyle = rgb(PAPER);
+    ctx.strokeStyle = '#3a2f1c';
+    ctx.lineWidth = 1;
+    const dots = SAVER_TOUR.filter((c) => !sameSpot(state.place, { lat: c[2], lon: c[3] })).map((c) => project(c[3], c[2])).filter((q) => q.front);
+    for (const q of [...dots, ...named.map((n) => n.q)]) { ctx.beginPath(); ctx.arc(q.x, q.y, 2.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+  }
+
   // City names when zoomed in close
-  for (const { q, cname, lit } of named) {
+  for (const { q, cname, row, lit } of named) {
     if (Math.hypot(q.x - cx, q.y - cy) > R) continue;
     ctx.font = `700 11px ${FONT}`;
     ctx.textAlign = 'left';
@@ -1782,6 +1837,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     ctx.strokeText(cname, q.x + 5, q.y);
     ctx.fillStyle = lit ? '#3a2f1c' : 'rgba(255,230,170,0.95)';
     ctx.fillText(cname, q.x + 5, q.y);
+    cityLabels.push({ x: q.x, y: q.y, w: ctx.measureText(cname).width + 5, city: rowCity(row) });
   }
 
   // The moon: where it is overhead, and a silver thread round the half of the world where it is up
@@ -1862,44 +1918,68 @@ function renderEarth(W, H, topInset, bottomInset) {
     }
   }
 
-  // Screensaver tour: a paper card beside the city with its name, country, local time and weather
-  if (saver && saver.city && saver.city.show > 0.01) {
-    const c = saver.city;
+  // A paper card beside a city with its name, country, local time and weather: used by the
+  // screensaver tour, and for a city picked on the globe (which also gets a close button)
+  const cityCard = (c, show, closable) => {
     const q = project(c.lon, c.lat);
-    if (q.front) {
-      ctx.save();
-      ctx.globalAlpha = c.show;
-      const time = fmtTime(now, c.tz);
-      const day = new Intl.DateTimeFormat(undefined, { timeZone: c.tz, weekday: 'long' }).format(now);
-      const wx = weatherText(cityWeather(c.lat, c.lon));
-      const f1 = `800 30px ${FONT}`, f2 = `800 46px ${FONT}`, f3 = `600 15px ${FONT}`, f4 = `700 19px ${FONT}`;
-      ctx.font = f1; let w = ctx.measureText(c.name).width;
-      ctx.font = f2; const tw = ctx.measureText(time).width;
-      ctx.font = f3; w = Math.max(w, tw + 10 + ctx.measureText(day).width, c.country ? ctx.measureText(c.country).width : 0);
-      ctx.font = f4; w = Math.max(w, ctx.measureText(wx).width);
-      // lines: name, country, time (with the weekday beside it), weather
-      let y = 42;
-      const yCountry = c.country ? (y += 24) : 0;
-      const yTime = (y += 50);
-      const yWx = wx ? (y += 30) : 0;
-      const cw = w + 44, ch = y + 22;
-      // card to the right of the city, or the left if that runs off screen
-      let x0 = q.x + 26;
-      if (x0 + cw > W - 20) x0 = q.x - 26 - cw;
-      const y0 = clamp(q.y - ch / 2, 20, H - ch - 20);
-      withShadow(10, 4, 0.45, () => { ctx.fillStyle = rgb(PAPER); ctx.beginPath(); ctx.roundRect(x0, y0, cw, ch, 10); ctx.fill(); });
-      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-      ctx.fillStyle = '#3a2f1c'; ctx.font = f1; ctx.fillText(c.name, x0 + 22, y0 + 42);
-      if (c.country) { ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(c.country, x0 + 22, y0 + yCountry); }
-      ctx.fillStyle = '#c0582a'; ctx.font = f2; ctx.fillText(time, x0 + 20, y0 + yTime);
-      ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(day, x0 + 20 + tw + 10, y0 + yTime);
-      if (wx) { ctx.fillStyle = '#3a2f1c'; ctx.font = f4; ctx.fillText(wx, x0 + 22, y0 + yWx); }
-      // pin on the city
-      withShadow(3, 1, 0.4, () => { ctx.fillStyle = SUN; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.fill(); });
-      ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
-      ctx.restore();
+    if (!q.front || q.x < 0 || q.x > W || q.y < 0 || q.y > H) return null;
+    ctx.save();
+    ctx.globalAlpha = show;
+    const time = fmtTime(now, c.tz);
+    const day = new Intl.DateTimeFormat(undefined, { timeZone: c.tz, weekday: 'long' }).format(now);
+    // the weather is for right now, so it is left off when another time is being shown
+    const wx = saver || state.live ? weatherText(cityWeather(c.lat, c.lon)) : '';
+    const f1 = `800 30px ${FONT}`, f2 = `800 46px ${FONT}`, f3 = `600 15px ${FONT}`, f4 = `700 19px ${FONT}`;
+    ctx.font = f1; let w = ctx.measureText(c.name).width + (closable ? 26 : 0);
+    ctx.font = f2; const tw = ctx.measureText(time).width;
+    ctx.font = f3; w = Math.max(w, tw + 10 + ctx.measureText(day).width, c.country ? ctx.measureText(c.country).width : 0);
+    ctx.font = f4; w = Math.max(w, ctx.measureText(wx).width);
+    // lines: name, country, time (with the weekday beside it), weather
+    let y = 42;
+    const yCountry = c.country ? (y += 24) : 0;
+    const yTime = (y += 50);
+    const yWx = wx ? (y += 30) : 0;
+    const k = closable ? Math.min(isPhone() ? 0.78 : 0.85, (W - 24) / (w + 44)) : Math.min(1, (W - 24) / (w + 44)); // smaller while browsing
+    const cw = (w + 44) * k, ch = (y + 22) * k;
+    // card to the right of the city, or the left if that runs off screen
+    let x0 = q.x + 26, y0 = clamp(q.y - ch / 2, 20, H - ch - 20);
+    if (x0 + cw > W - 20) x0 = q.x - 26 - cw;
+    if (closable || W < 700) {
+      // whichever side is clear of the screen's edges and of the cards and buttons over the globe
+      const origin = canvas.getBoundingClientRect();
+      const blocks = ['moon-card', 'earth-card', 'globe-ctl'].map((id) => $(id).getBoundingClientRect()).filter((b) => b.width)
+        .map((b) => ({ l: b.left - origin.left - 6, r: b.right - origin.left + 6, t: b.top - origin.top - 6, b: b.bottom - origin.top + 6 }));
+      const lo = topInset, hi = Math.max(lo, (saver ? H - 20 : bottomInset - 10) - ch); // (the screensaver has no controls)
+      const midX = clamp(q.x - cw / 2, 12, W - 12 - cw), midY = clamp(q.y - ch / 2, lo, hi);
+      const spots = [[q.x + 22, midY], [q.x - 22 - cw, midY], [midX, q.y - 20 - ch], [midX, q.y + 20]];
+      const overlap = ([x, yy]) => blocks.reduce((sum, b) => sum
+        + Math.max(0, Math.min(x + cw, b.r) - Math.max(x, b.l)) * Math.max(0, Math.min(yy + ch, b.b) - Math.max(yy, b.t)), 0);
+      const fits = ([x, yy]) => x >= 12 && x + cw <= W - 12 && yy >= lo && yy <= hi;
+      [x0, y0] = spots.find((p) => fits(p) && !overlap(p)) || spots.find(fits) || [clamp(q.x + 22, 12, W - 12 - cw), midY];
     }
-  }
+    ctx.save();
+    ctx.translate(x0, y0);
+    ctx.scale(k, k);
+    withShadow(10, 4, 0.45, () => { ctx.fillStyle = rgb(PAPER); ctx.beginPath(); ctx.roundRect(0, 0, cw / k, ch / k, 10); ctx.fill(); });
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#3a2f1c'; ctx.font = f1; ctx.fillText(c.name, 22, 42);
+    if (c.country) { ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(c.country, 22, yCountry); }
+    ctx.fillStyle = '#c0582a'; ctx.font = f2; ctx.fillText(time, 20, yTime);
+    ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(day, 20 + tw + 10, yTime);
+    if (wx) { ctx.fillStyle = '#3a2f1c'; ctx.font = f4; ctx.fillText(wx, 22, yWx); }
+    if (closable) {
+      const xx = cw / k - 20;
+      ctx.strokeStyle = '#6b5d4c'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(xx - 5, 15); ctx.lineTo(xx + 5, 25); ctx.moveTo(xx + 5, 15); ctx.lineTo(xx - 5, 25); ctx.stroke();
+    }
+    ctx.restore();
+    // pin on the city
+    withShadow(3, 1, 0.4, () => { ctx.fillStyle = SUN; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.fill(); });
+    ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    return { x: x0, y: y0, w: cw, h: ch, text: [c.name, c.country, `${time} ${day}`, wx].filter(Boolean).join(', ') };
+  };
+  if (saver && saver.city && saver.city.show > 0.01) cityCard(saver.city, saver.city.show, false);
 
   // Sun and moon markers. When one is round the back, a faded marker sits at the rim
   // (or the screen's edge) in its direction.
@@ -1958,7 +2038,10 @@ function renderEarth(W, H, topInset, bottomInset) {
     const tw = ctx.measureText(state.place.name).width + 18;
     // (the tour's own card names it when the screensaver is stopped here)
     const tourHere = saver && saver.city && saver.city.name === state.place.name && saver.city.show > 0.2;
-    if (!tourHere) paperTag(pq.x - tw / 2, pq.y - 22, state.place.name, rgb(PAPER), '#3a2f1c', f);
+    if (!tourHere && !(picked && picked.here)) {
+      paperTag(pq.x - tw / 2, pq.y - 22, state.place.name, rgb(PAPER), '#3a2f1c', f);
+      cityLabels.unshift({ x: pq.x - tw / 2, y: pq.y - 22, w: tw, city: placeCity() });
+    }
   }
 
   // Caption under the globe: day or night where you are, and what comes next
@@ -2004,6 +2087,9 @@ function renderEarth(W, H, topInset, bottomInset) {
   });
   ctx.restore();
 
+  // The picked city's card, on top of everything else on the globe
+  cardBox = picked && !saver ? cityCard(picked, 1, true) : null;
+
   // Paper grain over everything
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -2020,8 +2106,8 @@ function renderEarth(W, H, topInset, bottomInset) {
   $('recentre').disabled = !globeTurn && globeZoom === 1;
   $('recentre').setAttribute('aria-label', `Back to the whole globe, centred on ${name}`);
 
-  earthView = { cx, cy, R };
-  canvas.setAttribute('aria-label', `Globe centred on ${name}: ${text}. ${sub}. ${sub2}`);
+  earthView = { cx, cy, R, project };
+  canvas.setAttribute('aria-label', `Globe centred on ${name}: ${text}. ${sub}. ${sub2}${cardBox ? `. City card: ${cardBox.text}` : ''}`);
 }
 let earthView = null;
 
@@ -2214,6 +2300,7 @@ function cityWeather(lat, lon) {
   fetch(url)
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
     .then((d) => weatherCache.set(key, { temp: d.current.temperature_2m, code: d.current.weather_code, at: Date.now() }))
+    .then(() => { if (picked && !saver && state.view === 'earth') render(); })
     .catch(() => {
       // try again in a couple of minutes, keeping any older reading meanwhile
       const old = weatherCache.get(key);
@@ -2576,6 +2663,7 @@ function setPlace(place) {
   const wasLive = state.live;
   state.place = place;
   day = null; refs = null;
+  picked = state.view === 'earth' ? placeCity() : null;
   if (wasLive) syncToNow();
   saveSettings();
   refresh();
@@ -2749,7 +2837,7 @@ function bind() {
         pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: globeZoom };
         globeDrag = null;
       } else if (touches.size === 1) {
-        globeDrag = { x: e.clientX, y: e.clientY, from: globeTurn || { lat: state.place.lat, lon: state.place.lon } };
+        globeDrag = { x: e.clientX, y: e.clientY, moved: false, from: globeTurn || { lat: state.place.lat, lon: state.place.lon } };
         if (santaFollow) { santaFollow = false; updateUI(); }
       }
       return;
@@ -2767,7 +2855,7 @@ function bind() {
   }
   $('date').addEventListener('change', dismissIntro);
   $('m-close').addEventListener('click', closeMoonPop);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); if (picked && !saver) pickCity(null); } });
 
   // Phones: the timeline card opens from its one-line summary
   const setControlsOpen = (open) => {
@@ -2796,6 +2884,9 @@ function bind() {
       return;
     }
     if (globeDrag && earthView) {
+      // a finger wobbles a little on a tap: only turn the globe once it has clearly moved
+      if (!globeDrag.moved && Math.hypot(e.clientX - globeDrag.x, e.clientY - globeDrag.y) < 6) return;
+      globeDrag.moved = true;
       const k = 1 / RAD / earthView.R;
       globeTurn = {
         lat: clamp(globeDrag.from.lat + (e.clientY - globeDrag.y) * k, -85, 85),
@@ -2805,13 +2896,29 @@ function bind() {
       return;
     }
     if (dragging) pick(e);
+    else if (state.view === 'earth' && e.pointerType === 'mouse') {
+      const r = canvas.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && cityAt(x, y, 12)) ? 'pointer' : '';
+    }
   });
+  const onCard = (x, y) => !!cardBox && x >= cardBox.x && x <= cardBox.x + cardBox.w && y >= cardBox.y && y <= cardBox.y + cardBox.h;
+  const onCardClose = (x, y) => onCard(x, y) && x > cardBox.x + cardBox.w - 40 && y < cardBox.y + 40;
+  // A tap on the globe (not a drag or pinch) opens the city's card there, or closes the open one
+  const tapGlobe = (e) => {
+    if (state.view !== 'earth' || saver || TV || !globeDrag || globeDrag.moved) return;
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (onCard(x, y)) { if (onCardClose(x, y)) pickCity(null); return; }
+    const city = cityAt(x, y, e.pointerType === 'mouse' ? 12 : 22);
+    if (city || picked) pickCity(city);
+  };
   const endDrag = (e) => {
     touches.delete(e.pointerId);
     if (touches.size < 2) pinch = null;
     dragging = false; globeDrag = null; releaseBubble('time');
   };
-  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointerup', (e) => { tapGlobe(e); endDrag(e); });
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('dblclick', () => { if (state.view === 'earth') { globeTurn = null; globeZoom = 1; render(); } });
   $('recentre').addEventListener('click', () => { globeTurn = null; globeZoom = 1; santaFollow = false; refresh(); });
@@ -2866,6 +2973,7 @@ function bind() {
     if (!sa) return;
     if (state.view !== 'earth') { state.view = 'earth'; saveSettings(); santaFollow = true; }
     else santaFollow = !santaFollow;
+    picked = null;
     if (santaFollow) {
       // close in over Ireland while he's delivering; further out while he's flying
       globeZoom = ['between', 'delivering'].includes(sa.phase) ? ZOOM_MAX : ['flying', 'returning'].includes(sa.phase) ? 2.2 : 1.6;
@@ -2880,6 +2988,8 @@ function bind() {
   for (const b of document.querySelectorAll('.view-switch button')) {
     b.addEventListener('click', () => {
       state.view = b.dataset.view;
+      picked = null;
+      canvas.style.cursor = '';
       globeTurn = null;
       santaFollow = false;
       closeMoonPop();
