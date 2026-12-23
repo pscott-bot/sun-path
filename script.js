@@ -97,6 +97,9 @@ const state = {
   showMoon: true,
   showTides: true,
   showSats: true,
+  showAurora: true,
+  showQuakes: true,
+  showEvents: true,
   playing: null,     // animation frame id while Play year runs
   speed: 3000,        // ms of real time per simulated day
   view: 'sky',        // 'sky' panorama or 'earth' globe
@@ -126,7 +129,7 @@ function loadSettings() {
   if (typeof saved.showAnalemma === 'boolean') state.showAnalemma = saved.showAnalemma;
   if (typeof saved.showMoon === 'boolean') state.showMoon = saved.showMoon;
   if (typeof saved.showTides === 'boolean') state.showTides = saved.showTides;
-  if (typeof saved.showSats === 'boolean') state.showSats = saved.showSats;
+  for (const k of ['showSats', 'showAurora', 'showQuakes', 'showEvents']) if (typeof saved[k] === 'boolean') state[k] = saved[k];
   if (Number.isFinite(saved.speed)) state.speed = saved.speed;
   if (saved.view === 'earth' || saved.view === 'sky') state.view = saved.view;
   // A shared link (?place=kyiv, or ?lat=…&lon=…&name=…&tz=…) wins over what was saved
@@ -163,8 +166,8 @@ function syncAddress() {
   if (url.href !== location.href) history.replaceState(null, '', url);
 }
 function saveSettings() {
-  const { place, facing, showRefs, showAnalemma, showMoon, showTides, showSats, speed, view } = state;
-  const data = { facing, showRefs, showAnalemma, showMoon, showTides, showSats, speed, view, start: PRESETS[0].id };
+  const { place, facing, showRefs, showAnalemma, showMoon, showTides, showSats, showAurora, showQuakes, showEvents, speed, view } = state;
+  const data = { facing, showRefs, showAnalemma, showMoon, showTides, showSats, showAurora, showQuakes, showEvents, speed, view, start: PRESETS[0].id };
   if (PRESETS.some((p) => p.id === place.id)) data.placeId = place.id;
   else data.place = place;
   try { localStorage.setItem('sun-path', JSON.stringify(data)); } catch { /* ignore */ }
@@ -1556,7 +1559,7 @@ function cityAt(x, y, reach) {
 }
 const cityMinPop = () => Math.max(15000, 150000 / Math.pow(globeZoom, 1.5));
 function pickCity(city) {
-  pickedSat = null;
+  pickedSat = pickedFeed = null;
   picked = city;
   render();
 }
@@ -1572,6 +1575,14 @@ function subsolarPoint(ms) {
   lon = ((lon + 540) % 360) - 180;
   return { lat: decl / RAD, lon };
 }
+/* How high the sun is (degrees) at any lon, lat, given where it is overhead */
+function sunAltAt(ss) {
+  const sd = Math.sin(ss.lat * RAD), cd = Math.cos(ss.lat * RAD);
+  return (lon, lat) => {
+    const p = lat * RAD;
+    return Math.asin(clamp(Math.sin(p) * sd + Math.cos(p) * cd * Math.cos((lon - ss.lon) * RAD), -1, 1)) / RAD;
+  };
+}
 /* A point a given angular distance (deg) along a bearing (rad) from a centre point (deg) */
 function destination(lat, lon, dist, bearing) {
   const p1 = lat * RAD, l1 = lon * RAD, d = dist * RAD;
@@ -1585,6 +1596,7 @@ function renderEarth(W, H, topInset, bottomInset) {
   const tz = state.place.tz;
   moonSpot = null;
   loadEarthData();
+  loadFeeds();
 
   // Screensaver: the whole scene wanders slowly so no edge sits in one place
   const st = saver ? (performance.now() - saver.start) / 1000 : 0;
@@ -1790,12 +1802,10 @@ function renderEarth(W, H, topInset, bottomInset) {
     });
   }
 
+  drawAurora(now, project, sunAltAt(ss), R);
+
   // City lights on the dark side
-  const sd = Math.sin(ss.lat * RAD), cd = Math.cos(ss.lat * RAD);
-  const sunAlt = (lon, lat) => {
-    const p = lat * RAD;
-    return Math.asin(Math.sin(p) * sd + Math.cos(p) * cd * Math.cos((lon - ss.lon) * RAD)) / RAD;
-  };
+  const sunAlt = sunAltAt(ss);
   const named = [];
   const cardCity = saver ? saver.city : picked; // the card names it, so its label steps aside
   if (earthData) {
@@ -1909,6 +1919,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     return { x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, front: false };
   };
 
+  drawFeeds(now, project, sunAlt, W, H);
   drawSatsOnGlobe(now, project, marker, R, W, H);
 
   // Santa: a gold trail of where he has been, presents in the towns he has visited, and his sleigh
@@ -2139,7 +2150,8 @@ function renderEarth(W, H, topInset, bottomInset) {
   ctx.restore();
 
   // The picked city's card, on top of everything else on the globe
-  cardBox = saver ? null : pickedSat ? drawSatCard(now, W, topInset, bottomInset - 10) : picked ? cityCard(picked, 1, true) : null;
+  cardBox = saver ? null : pickedSat ? drawSatCard(now, W, topInset, bottomInset - 10)
+    : pickedFeed ? drawFeedCard(now, W, topInset, bottomInset - 10) : picked ? cityCard(picked, 1, true) : null;
 
   // Paper grain over everything
   ctx.save();
@@ -2381,6 +2393,7 @@ const EARTH_KM = 6371;
 const PASS_MIN_ALT = 10;       // degrees: lower than this, a pass is lost in the haze
 let satLib = null, satLoading = false, satTried = 0;
 let satRecs = {};              // id → { rec, epoch }
+let pickedFeed = null;         // or the earthquake, storm… whose card is open
 let pickedSat = null;          // Earth view: the satellite whose card is open
 let satSpots = [];             // where they were last drawn, for tapping
 let satTracks = {};            // id → { key, pts }, the next orbit's ground track
@@ -2609,6 +2622,10 @@ function drawSatCard(now, W, lo, hi) {
   ];
   const p = sat.id === 'iss' ? nextPass(now) : null;
   if (p) lines.push([`From ${state.place.name.split(',')[0]}: ${passText(p, now).replace(/^ISS /, '')}`, `700 12px ${FONT}`, '#4c5470']);
+  return spotCard(spot, lines, W, lo, hi);
+}
+/* A paper card of text lines beside a point on the globe, with a close button; returns its box */
+function spotCard(spot, lines, W, lo, hi) {
   let w = 0;
   lines.forEach(([t, f], i) => { ctx.font = f; w = Math.max(w, ctx.measureText(t).width + (i ? 0 : 26)); });
   const cw = Math.min(w + 32, W - 24), ch = lines.length * 21 + 20;
@@ -2654,6 +2671,267 @@ function drawSatsInSky(now, sun, ink, dark) {
     paperSat(sat.id, x, y, 13, !seen);
     satLabel(seen ? `${sat.name} · visible` : sat.name, x, y + 23, dark);
   }
+}
+
+/* ---------- Live Earth: aurora, earthquakes, storms, fires and volcanoes ---------- */
+/* Public feeds, no keys. All are about now, so they are only drawn when the chosen time is close to it. */
+const FEED_BOXES = [['show-aurora', 'showAurora'], ['show-quakes', 'showQuakes'], ['show-events', 'showEvents']];
+const HOUR = 36e5;
+let aurora = null;   // { at, bands, peaks }
+let quakes = [];     // { key, lon, lat, mag, place, depth, t }
+let events = [];     // { key, kind, lon, lat, name, label, t, wind }
+let feedSpots = [];  // where they were last drawn, for tapping: { key, x, y, lines }
+const feedTried = {};
+const FEEDS = [
+  { id: 'showAurora', every: 0.5 * HOUR, url: 'https://services.swpc.noaa.gov/json/ovation_aurora_latest.json', use: useAurora },
+  { id: 'showQuakes', every: 0.2 * HOUR, url: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson', use: useQuakes },
+  { id: 'showEvents', every: HOUR, url: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=45&category=severeStorms,volcanoes,wildfires', use: useEvents },
+];
+function loadFeeds() {
+  for (const f of FEEDS) {
+    if (!state[f.id] || Date.now() < (feedTried[f.id] || 0)) continue;
+    feedTried[f.id] = Date.now() + f.every;
+    fetch(f.url)
+      .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then((d) => { f.use(d); if (state.view === 'earth' && !saver) render(); })
+      .catch(() => { feedTried[f.id] = Date.now() + 5 * 60e3; }); // offline or busy: keep what we have, try again soon
+  }
+}
+const goodPoint = (c) => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]);
+
+/* NOAA gives the chance (%) of aurora overhead for every degree of the globe. Turn it into
+   bands: for each level, the edge nearest the equator and the one nearest the pole, all the way round. */
+const AURORA_LEVELS = [[5, '110,235,160', 0.2], [10, '110,235,160', 0.24], [20, '130,245,170', 0.28], [40, '175,255,195', 0.32], [65, '255,95,185', 0.6]];
+const AURORA_STEP = 4;
+function useAurora(d) {
+  const at = Date.parse(d['Forecast Time']);
+  if (!Number.isFinite(at) || !Array.isArray(d.coordinates)) return;
+  const g = new Float32Array(360 * 181);
+  for (const [lo, la, v] of d.coordinates) if (lo >= 0 && lo < 360 && la >= -90 && la <= 90) g[lo * 181 + la + 90] = v;
+  const bands = [], peaks = [];
+  const n = 360 / AURORA_STEP;
+  for (const hemi of [1, -1]) {
+    const cols = [];
+    for (let i = 0; i < n; i++) {
+      const col = new Float32Array(90); // smoothed over its neighbours
+      for (let la = 40; la < 89; la++) {
+        let sum = 0;
+        for (let a = -AURORA_STEP; a <= AURORA_STEP; a++) for (let b = -1; b <= 1; b++) sum += g[((i * AURORA_STEP + a + 360) % 360) * 181 + hemi * (la + b) + 90];
+        col[la] = sum / (3 * (2 * AURORA_STEP + 1));
+      }
+      cols.push(col);
+      let best = 40;
+      for (let la = 41; la < 89; la++) if (col[la] > col[best]) best = la;
+      peaks.push({ hemi, lon: i * AURORA_STEP, lat: hemi * best, v: col[best] });
+    }
+    for (const [T, rgbs, alpha] of AURORA_LEVELS) {
+      let any = false;
+      const edges = cols.map((c) => {
+        let lo = 40, hi = 88;
+        while (lo < 89 && c[lo] < T) lo++;
+        if (lo > 88) return null;
+        while (c[hi] < T) hi--;
+        any = true;
+        const cross = (la, out) => (Math.abs(c[la] - c[out]) > 1e-6 ? la + (out - la) * clamp((c[la] - T) / (c[la] - c[out]), 0, 1) : la);
+        return [hemi * (lo > 40 ? cross(lo, lo - 1) : lo), hemi * (hi < 88 ? cross(hi, hi + 1) : hi)];
+      });
+      if (any) bands.push({ edges, rgbs, alpha });
+    }
+  }
+  aurora = { at, bands, peaks };
+}
+const auroraOn = (now) => state.showAurora && !state.playing && !!aurora && Math.abs(now - aurora.at) < 2 * HOUR;
+/* Sheets of green light, only where the sky is dark enough to see them */
+function drawAurora(now, project, sunAlt, R) {
+  if (!auroraOn(now)) return;
+  const n = 360 / AURORA_STEP;
+  const shimmer = saver ? 0.88 + 0.12 * Math.sin(performance.now() / 1700) : 1;
+  ctx.save();
+  if (!lowPower()) { ctx.shadowColor = 'rgba(110,235,160,0.7)'; ctx.shadowBlur = clamp(R * 0.05, 6, 24); }
+  for (const { edges, rgbs, alpha } of aurora.bands) {
+    for (const dark of [true, false]) { // full strength at night, fainter in twilight
+      ctx.beginPath();
+      let any = false;
+      for (let i = 0; i < n; i++) {
+        let a = edges[i], b = edges[(i + 1) % n];
+        if (!a && !b) continue;
+        if (!a) { const m = (b[0] + b[1]) / 2; a = [m, m]; } // taper off at the ends
+        if (!b) { const m = (a[0] + a[1]) / 2; b = [m, m]; }
+        const l0 = i * AURORA_STEP, l1 = l0 + AURORA_STEP;
+        const alt = sunAlt(l0 + AURORA_STEP / 2, (a[0] + a[1] + b[0] + b[1]) / 4);
+        if (alt > -5 || (alt < -11) !== dark) continue;
+        const q = [project(l0, a[0]), project(l1, b[0]), project(l1, b[1]), project(l0, a[1])];
+        if (!q.some((p) => p.front)) continue;
+        ctx.moveTo(q[0].x, q[0].y);
+        for (let k = 1; k < 4; k++) ctx.lineTo(q[k].x, q[k].y);
+        ctx.closePath();
+        any = true;
+      }
+      if (!any) continue;
+      ctx.fillStyle = `rgba(${rgbs},${(alpha * shimmer * (dark ? 1 : 0.45)).toFixed(3)})`;
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function useQuakes(d) {
+  quakes = d.features.filter((f) => goodPoint(f.geometry && f.geometry.coordinates) && Number.isFinite(f.properties.mag)).map((f) => ({
+    key: `quake-${f.id}`, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], depth: f.geometry.coordinates[2],
+    mag: f.properties.mag, place: String(f.properties.place || 'Somewhere at sea'), t: f.properties.time,
+  })).sort((a, b) => b.mag - a.mag);
+}
+
+/* NASA keeps events open for a long time, so only recent reports count, and planned burns don't */
+const EVENT_DAYS = { severeStorms: 3, wildfires: 14, volcanoes: 45 };
+function useEvents(d) {
+  events = [];
+  for (const e of d.events) {
+    const kind = e.categories[0].id, g = e.geometry[e.geometry.length - 1];
+    const t = g && Date.parse(g.date);
+    if (!g || g.type !== 'Point' || !goodPoint(g.coordinates) || !(Date.now() - t < EVENT_DAYS[kind] * 864e5)) continue;
+    const name = String(e.title).replace(/&amp;/g, '&');
+    if (/prescribed|\bRX\b/i.test(name)) continue;
+    const short = name.split(',')[0];
+    events.push({
+      key: `event-${e.id}`, kind, name, t, lon: g.coordinates[0], lat: g.coordinates[1],
+      label: kind === 'wildfires' ? `${short.replace(/^Wildfire /, '')} fire` : short.replace(/ Volcano$/, ''),
+      wind: g.magnitudeUnit === 'kts' ? g.magnitudeValue * 1.852 : 0,
+      acres: g.magnitudeUnit === 'acres' ? g.magnitudeValue : 0,
+    });
+  }
+}
+
+/* Cut-paper markers */
+function paperEvent(kind, x, y, s, south) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (kind === 'severeStorms' && south) ctx.scale(-1, 1); // storms turn the other way down there
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  withShadow(4, 2, 0.45, () => {
+    if (kind === 'severeStorms') {
+      ctx.fillStyle = rgb(PAPER);
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.62, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = s * 0.34;
+      for (const a of [0, Math.PI]) {
+        ctx.save(); ctx.rotate(a);
+        ctx.beginPath(); ctx.arc(s * 0.42, 0, s * 0.82, -Math.PI * 0.95, -Math.PI * 0.35); ctx.stroke();
+        ctx.restore();
+      }
+    } else if (kind === 'wildfires') {
+      const flame = (k, col) => {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.moveTo(0, s - 2 * s * k);
+        ctx.bezierCurveTo(s * 0.9 * k, s - 1.2 * s * k, s * 0.95 * k, s, 0, s);
+        ctx.bezierCurveTo(-s * 0.95 * k, s, -s * 0.8 * k, s - 1.1 * s * k, 0, s - 2 * s * k);
+        ctx.fill();
+      };
+      flame(1, '#e2582c'); flame(0.55, '#ffc23d');
+    } else {
+      ctx.fillStyle = '#6b5140'; ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = 2.5; // edged, to show up at night
+      ctx.beginPath(); ctx.moveTo(-s, s * 0.8); ctx.lineTo(-s * 0.3, -s * 0.45); ctx.lineTo(s * 0.3, -s * 0.45); ctx.lineTo(s, s * 0.8); ctx.closePath(); ctx.stroke(); ctx.fill();
+      ctx.fillStyle = '#e2582c';
+      ctx.beginPath(); ctx.moveTo(-s * 0.32, -s * 0.45); ctx.lineTo(s * 0.32, -s * 0.45); ctx.lineTo(s * 0.12, s * 0.15); ctx.lineTo(-s * 0.05, -s * 0.05); ctx.lineTo(-s * 0.2, s * 0.3); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.arc(0, -s * 0.8, s * 0.2, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+  if (kind === 'severeStorms') { ctx.fillStyle = '#4c5470'; ctx.beginPath(); ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+}
+
+function agoText(ms) {
+  const m = Math.round(ms / 60e3);
+  if (m < 2) return 'just now';
+  if (m < 60) return `${m} minutes ago`;
+  const h = Math.round(m / 60);
+  return h === 1 ? '1 hour ago' : h < 36 ? `${h} hours ago` : `${Math.round(h / 24)} days ago`;
+}
+const FEED_FONT = { title: `800 17px ${FONT}`, big: `800 14px ${FONT}`, small: `600 13px ${FONT}` };
+const feedCard = (title, big, ...small) => [[title, FEED_FONT.title, '#3a2f1c'], [big, FEED_FONT.big, '#c0582a'],
+  ...small.filter(Boolean).map((t) => [t, FEED_FONT.small, '#6b5d4c'])];
+
+/* Markers and names for everything but the aurora's glow, which goes under the city lights */
+function drawFeeds(now, project, sunAlt, W, H) {
+  feedSpots = [];
+  if (state.playing) return;
+  const seen = (q) => q.front && q.x > -10 && q.x < W + 10 && q.y > -10 && q.y < H + 10;
+  // names keep clear of the cities' and each other's
+  const taken = cityLabels.map((l) => [l.x - 2, l.y - 8, l.x + l.w + 2, l.y + 8]);
+  const size = saver ? 12 : 11;
+  const label = (text, x, y) => {
+    ctx.font = `800 ${size}px ${FONT}`;
+    const h = ctx.measureText(text).width / 2 + 3;
+    const b = [x - h, y - 8, x + h, y + 8];
+    if (taken.some((t) => b[0] < t[2] && b[2] > t[0] && b[1] < t[3] && b[3] > t[1])) return false;
+    taken.push(b);
+    satLabel(text, x, y, true, size);
+    return true;
+  };
+  const late = []; // names go on after every marker
+
+  if (auroraOn(now)) {
+    for (const hemi of [1, -1]) {
+      let best = null;
+      for (const p of aurora.peaks) {
+        if (p.hemi !== hemi || p.v < 8 || (best && p.v <= best.v) || sunAlt(p.lon, p.lat) > -8) continue;
+        const q = project(p.lon, p.lat);
+        if (q.front && q.x > 60 && q.x < W - 60 && q.y > 20 && q.y < H - 20) best = { ...p, q };
+      }
+      if (!best) continue;
+      const name = hemi > 0 ? 'Northern lights' : 'Southern lights';
+      late.push(() => {
+        if (!label(name, best.q.x, best.q.y)) return;
+        feedSpots.push({ key: `aurora${hemi}`, x: best.q.x, y: best.q.y,
+          lines: feedCard(name, `Up to a ${Math.round(best.v)}% chance overhead here`, `Forecast for ${fmtTime(aurora.at, state.place.tz)} in ${state.place.name.split(',')[0]}`) });
+      });
+    }
+  }
+
+  if (state.showEvents && Math.abs(now - Date.now()) < 12 * HOUR) {
+    const s = clamp(6 + globeZoom, 7, saver ? 12 : 10);
+    for (const e of events) {
+      const q = project(e.lon, e.lat);
+      if (!seen(q)) continue;
+      paperEvent(e.kind, q.x, q.y, s, e.lat < 0);
+      if (saver || globeZoom >= 1.6 || e.kind === 'severeStorms') late.push(() => label(e.label, q.x, q.y + s + 10));
+      const when = `Reported ${agoText(now - e.t)}`;
+      feedSpots.push({ key: e.key, x: q.x, y: q.y, lines: e.kind === 'severeStorms'
+        ? feedCard(e.name, e.wind ? `Winds ${Math.round(e.wind / 5) * 5} km/h` : 'Severe storm', when)
+        : e.kind === 'wildfires' ? feedCard(e.name.replace(/^Wildfire /, '').split(',')[0], e.acres ? `Wildfire · ${(e.acres * 0.00404686).toFixed(1)} km²` : 'Wildfire', e.name.split(',').slice(1).join(',').trim(), when)
+          : feedCard(e.name, 'Active volcano', when) });
+    }
+  }
+
+  if (state.showQuakes) {
+    quakes.forEach((k, i) => {
+      const age = now - k.t;
+      if (age < 0 || age > 24 * HOUR || (k.mag < 4.5 && (saver || globeZoom < 3))) return;
+      const q = project(k.lon, k.lat);
+      if (!seen(q)) return;
+      const r = 1.5 + Math.pow(Math.max(0, k.mag - 2), 1.35) * 0.7;
+      const pulse = saver ? (performance.now() / 2600 + i * 0.37) % 1 : 0;
+      ctx.strokeStyle = 'rgb(255,120,84)';
+      ctx.lineWidth = 2;
+      ctx.save();
+      for (const f of saver ? [pulse, (pulse + 0.5) % 1] : [0.35, 0.75]) { // ripples spreading out
+        ctx.globalAlpha = 1 - f;
+        ctx.beginPath(); ctx.arc(q.x, q.y, r * (1 + 2.2 * f), 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
+      ctx.fillStyle = '#e2492b';
+      ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(2, r * 0.55), 0, Math.PI * 2); ctx.fill();
+      if (saver || globeZoom >= 1.6 || k.mag >= 6) late.push(() => label(`M${k.mag.toFixed(1)}`, q.x, q.y + r * 2 + 10));
+      feedSpots.push({ key: k.key, x: q.x, y: q.y,
+        lines: feedCard(`Magnitude ${k.mag.toFixed(1)} earthquake`, agoText(age), k.place, Number.isFinite(k.depth) ? `${Math.max(0, Math.round(k.depth))} km deep` : '') });
+    });
+  }
+  late.forEach((f) => f());
+}
+function drawFeedCard(now, W, lo, hi) {
+  const spot = feedSpots.find((p) => p.key === pickedFeed);
+  return spot && spot.x > 0 && spot.x < W ? spotCard(spot, spot.lines, W, lo, hi) : null;
 }
 
 /* ---------- Screensaver ---------- */
@@ -2961,6 +3239,7 @@ function updateUI() {
   $('show-moon').checked = state.showMoon;
   $('show-tides').checked = state.showTides;
   $('show-sats').checked = state.showSats;
+  for (const [id, k] of FEED_BOXES) $(id).checked = state[k];
   $('speed').value = String(state.speed);
 
   let note = `Times shown in ${tz.replace(/_/g, ' ')}.`;
@@ -3009,7 +3288,7 @@ function setPlace(place) {
   const wasLive = state.live;
   state.place = place;
   day = null; refs = null;
-  pickedSat = null;
+  pickedSat = pickedFeed = null;
   picked = state.view === 'earth' ? placeCity() : null;
   if (wasLive) syncToNow();
   saveSettings();
@@ -3156,7 +3435,8 @@ function bind() {
     refresh();
   });
   $('show-tides').addEventListener('change', () => { state.showTides = $('show-tides').checked; saveSettings(); refresh(); });
-  $('show-sats').addEventListener('change', () => { state.showSats = $('show-sats').checked; pickedSat = null; saveSettings(); refresh(); });
+  for (const [id, k] of FEED_BOXES) $(id).addEventListener('change', () => { state[k] = $(id).checked; pickedFeed = null; saveSettings(); refresh(); });
+  $('show-sats').addEventListener('change', () => { state.showSats = $('show-sats').checked; pickedSat = pickedFeed = null; saveSettings(); refresh(); });
   // The next visible ISS pass: a tap jumps to when it is highest
   $('iss-pass').addEventListener('click', () => {
     const p = nextPass(selectedInstant());
@@ -3215,7 +3495,7 @@ function bind() {
   }
   $('date').addEventListener('change', dismissIntro);
   $('m-close').addEventListener('click', closeMoonPop);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); if ((picked || pickedSat) && !saver) pickCity(null); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); if ((picked || pickedSat || pickedFeed) && !saver) pickCity(null); } });
 
   // Phones: the timeline card opens from its one-line summary
   const setControlsOpen = (open) => {
@@ -3259,10 +3539,11 @@ function bind() {
     else if (state.view === 'earth' && e.pointerType === 'mouse') {
       const r = canvas.getBoundingClientRect();
       const x = e.clientX - r.left, y = e.clientY - r.top;
-      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && (satNear(x, y, 16) || cityAt(x, y, 12))) ? 'pointer' : '';
+      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && (satNear(x, y, 16) || feedNear(x, y, 12) || cityAt(x, y, 12))) ? 'pointer' : '';
     }
   });
   const satNear = (x, y, reach) => satSpots.find((p) => Math.hypot(p.x - x, p.y - y) < reach);
+  const feedNear = (x, y, reach) => feedSpots.find((p) => Math.hypot(p.x - x, p.y - y) < reach);
   const onCard = (x, y) => !!cardBox && x >= cardBox.x && x <= cardBox.x + cardBox.w && y >= cardBox.y && y <= cardBox.y + cardBox.h;
   const onCardClose = (x, y) => onCard(x, y) && x > cardBox.x + cardBox.w - 40 && y < cardBox.y + 40;
   // A tap on the globe (not a drag or pinch) opens the city's card there, or closes the open one
@@ -3272,9 +3553,11 @@ function bind() {
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (onCard(x, y)) { if (onCardClose(x, y)) pickCity(null); return; }
     const sat = satNear(x, y, e.pointerType === 'mouse' ? 16 : 24);
-    if (sat) { picked = null; pickedSat = sat.id; render(); return; }
+    if (sat) { picked = pickedFeed = null; pickedSat = sat.id; render(); return; }
+    const feed = feedNear(x, y, e.pointerType === 'mouse' ? 12 : 20);
+    if (feed) { picked = pickedSat = null; pickedFeed = feed.key; render(); return; }
     const city = cityAt(x, y, e.pointerType === 'mouse' ? 12 : 22);
-    if (city || picked || pickedSat) pickCity(city);
+    if (city || picked || pickedSat || pickedFeed) pickCity(city);
   };
   const endDrag = (e) => {
     touches.delete(e.pointerId);
@@ -3337,7 +3620,7 @@ function bind() {
     if (state.view !== 'earth') { state.view = 'earth'; saveSettings(); santaFollow = true; }
     else santaFollow = !santaFollow;
     picked = null;
-    pickedSat = null;
+    pickedSat = pickedFeed = null;
     if (santaFollow) {
       // close in over Ireland while he's delivering; further out while he's flying
       globeZoom = ['between', 'delivering'].includes(sa.phase) ? ZOOM_MAX : ['flying', 'returning'].includes(sa.phase) ? 2.2 : 1.6;
@@ -3353,7 +3636,7 @@ function bind() {
     b.addEventListener('click', () => {
       state.view = b.dataset.view;
       picked = null;
-      pickedSat = null;
+      pickedSat = pickedFeed = null;
       canvas.style.cursor = '';
       globeTurn = null;
       santaFollow = false;
