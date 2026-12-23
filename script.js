@@ -96,6 +96,7 @@ const state = {
   showAnalemma: false,
   showMoon: true,
   showTides: true,
+  showSats: true,
   playing: null,     // animation frame id while Play year runs
   speed: 3000,        // ms of real time per simulated day
   view: 'sky',        // 'sky' panorama or 'earth' globe
@@ -125,6 +126,7 @@ function loadSettings() {
   if (typeof saved.showAnalemma === 'boolean') state.showAnalemma = saved.showAnalemma;
   if (typeof saved.showMoon === 'boolean') state.showMoon = saved.showMoon;
   if (typeof saved.showTides === 'boolean') state.showTides = saved.showTides;
+  if (typeof saved.showSats === 'boolean') state.showSats = saved.showSats;
   if (Number.isFinite(saved.speed)) state.speed = saved.speed;
   if (saved.view === 'earth' || saved.view === 'sky') state.view = saved.view;
   // A shared link (?place=kyiv, or ?lat=…&lon=…&name=…&tz=…) wins over what was saved
@@ -161,8 +163,8 @@ function syncAddress() {
   if (url.href !== location.href) history.replaceState(null, '', url);
 }
 function saveSettings() {
-  const { place, facing, showRefs, showAnalemma, showMoon, showTides, speed, view } = state;
-  const data = { facing, showRefs, showAnalemma, showMoon, showTides, speed, view, start: PRESETS[0].id };
+  const { place, facing, showRefs, showAnalemma, showMoon, showTides, showSats, speed, view } = state;
+  const data = { facing, showRefs, showAnalemma, showMoon, showTides, showSats, speed, view, start: PRESETS[0].id };
   if (PRESETS.some((p) => p.id === place.id)) data.placeId = place.id;
   else data.place = place;
   try { localStorage.setItem('sun-path', JSON.stringify(data)); } catch { /* ignore */ }
@@ -1059,6 +1061,8 @@ function render() {
     ctx.fillStyle = 'rgba(214,232,240,0.85)'; ctx.fillText('Loading tides…', 12, horizonY + 52);
   }
 
+  drawSatsInSky(now, sun, ink, !isLight(sky));
+
   // The moon
   const moon = moonAt(now);
   const illum = getMoonIllumination(new Date(now));
@@ -1552,6 +1556,7 @@ function cityAt(x, y, reach) {
 }
 const cityMinPop = () => Math.max(15000, 150000 / Math.pow(globeZoom, 1.5));
 function pickCity(city) {
+  pickedSat = null;
   picked = city;
   render();
 }
@@ -1891,6 +1896,21 @@ function renderEarth(W, H, topInset, bottomInset) {
     ctx.restore();
   }
 
+  // Sun and moon markers. When one is round the back, a faded marker sits at the rim
+  // (or the screen's edge) in its direction.
+  const marker = (lat, lon) => {
+    const v = toView(lon, lat);
+    if (v.z >= 0) return { x: cx + v.x * R, y: cy - v.y * R, front: true };
+    const a = Math.atan2(-v.y, v.x);
+    let d = R + 22;
+    // keep it on screen
+    const lim = (lo, hi, c, dir) => (dir > 0 ? (hi - c) / dir : dir < 0 ? (lo - c) / dir : Infinity);
+    d = Math.min(d, lim(24, W - 24, cx, Math.cos(a)), lim(top + 10, bottom - 10, cy, Math.sin(a)));
+    return { x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, front: false };
+  };
+
+  drawSatsOnGlobe(now, project, marker, R, W, H);
+
   // Santa: a gold trail of where he has been, presents in the towns he has visited, and his sleigh
   if (santa) {
     ctx.save();
@@ -2006,18 +2026,6 @@ function renderEarth(W, H, topInset, bottomInset) {
   };
   if (saver && saver.city && saver.city.show > 0.01) cityCard(saver.city, saver.city.show, false);
 
-  // Sun and moon markers. When one is round the back, a faded marker sits at the rim
-  // (or the screen's edge) in its direction.
-  const marker = (lat, lon) => {
-    const v = toView(lon, lat);
-    if (v.z >= 0) return { x: cx + v.x * R, y: cy - v.y * R, front: true };
-    const a = Math.atan2(-v.y, v.x);
-    let d = R + 22;
-    // keep it on screen
-    const lim = (lo, hi, c, dir) => (dir > 0 ? (hi - c) / dir : dir < 0 ? (lo - c) / dir : Infinity);
-    d = Math.min(d, lim(24, W - 24, cx, Math.cos(a)), lim(top + 10, bottom - 10, cy, Math.sin(a)));
-    return { x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, front: false };
-  };
   const body = Math.max(6, Math.min(14, R * 0.035));
   if (state.showMoon) {
     const mm = marker(sublunar.lat, sublunar.lon);
@@ -2117,7 +2125,7 @@ function renderEarth(W, H, topInset, bottomInset) {
   ctx.restore();
 
   // The picked city's card, on top of everything else on the globe
-  cardBox = picked && !saver ? cityCard(picked, 1, true) : null;
+  cardBox = saver ? null : pickedSat ? drawSatCard(now, W, topInset, bottomInset - 10) : picked ? cityCard(picked, 1, true) : null;
 
   // Paper grain over everything
   ctx.save();
@@ -2136,7 +2144,7 @@ function renderEarth(W, H, topInset, bottomInset) {
   $('recentre').setAttribute('aria-label', `Back to the whole globe, centred on ${name}`);
 
   earthView = { cx, cy, R, project };
-  canvas.setAttribute('aria-label', `Globe centred on ${name}: ${text}. ${sub}. ${sub2}${cardBox ? `. City card: ${cardBox.text}` : ''}`);
+  canvas.setAttribute('aria-label', `Globe centred on ${name}: ${text}. ${sub}. ${sub2}${cardBox ? `. Card: ${cardBox.text}` : ''}`);
 }
 let earthView = null;
 
@@ -2342,6 +2350,297 @@ function weatherText(w) {
   if (!w) return '';
   const t = useF ? `${Math.round(w.temp * 9 / 5 + 32)}°F` : `${Math.round(w.temp)}°C`;
   return [t, weatherName(w.code)].filter(Boolean).join(' · ');
+}
+
+/* ---------- Satellites ---------- */
+/* Orbits come from CelesTrak and drift, so they are only used within a week of when they
+   were measured. satellite.js (assets/) turns them into positions. */
+const SATS = [
+  { id: 'iss', num: 25544, name: 'ISS', full: 'International Space Station' },
+  { id: 'css', num: 48274, name: 'Tiangong', full: 'Tiangong, China’s space station' },
+  { id: 'hst', num: 20580, name: 'Hubble', full: 'Hubble Space Telescope' },
+];
+const SAT_API = 'https://celestrak.org/NORAD/elements/gp.php?FORMAT=tle&CATNR=';
+const SAT_FRESH = 8 * 36e5;    // refetch orbits after 8 hours
+const SAT_VALID = 7 * 864e5;   // and trust them for a week either side
+const EARTH_KM = 6371;
+const PASS_MIN_ALT = 10;       // degrees: lower than this, a pass is lost in the haze
+let satLib = null, satLoading = false, satTried = 0;
+let satRecs = {};              // id → { rec, epoch }
+let pickedSat = null;          // Earth view: the satellite whose card is open
+let satSpots = [];             // where they were last drawn, for tapping
+let satTracks = {};            // id → { key, pts }, the next orbit's ground track
+
+const validTle = (l) => Array.isArray(l) && /^1 /.test(l[0]) && /^2 /.test(l[1]);
+function useTles(tles) {
+  const recs = {};
+  for (const s of SATS) {
+    if (!validTle(tles[s.id])) continue;
+    const rec = satLib.twoline2satrec(...tles[s.id]);
+    if (!rec.error) recs[s.id] = { rec, epoch: (rec.jdsatepoch - 2440587.5) * 864e5 };
+  }
+  satRecs = recs;
+  satTracks = {};
+  passCache.clear();
+}
+/* Load the library once and the orbits a few times a day; the last ones are kept in the browser */
+async function loadSats() {
+  if (!state.showSats || satLoading || Date.now() - satTried < 15 * 60e3) return;
+  satLoading = true;
+  satTried = Date.now();
+  try {
+    satLib = satLib || await import('./assets/satellite.js');
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem('sun-path-orbits') || '{}') || {}; } catch { /* ignore */ }
+    const tles = { ...saved.tles };
+    if (!Object.keys(satRecs).length) useTles(tles);
+    if (!(Date.now() - saved.t < SAT_FRESH)) {
+      const got = await Promise.all(SATS.map((s) => fetch(SAT_API + s.num)
+        .then((r) => (r.ok ? r.text() : ''))
+        .then((x) => x.split(/\r?\n/).filter((l) => /^[12] /.test(l)).map((l) => l.trimEnd()))
+        .catch(() => null)));
+      SATS.forEach((s, i) => { if (validTle(got[i])) tles[s.id] = got[i]; });
+      if (got.every(validTle)) try { localStorage.setItem('sun-path-orbits', JSON.stringify({ t: Date.now(), tles })); } catch { /* ignore */ }
+      useTles(tles);
+    }
+  } catch { /* offline: try again later */ }
+  satLoading = false;
+  if (day) refresh();
+}
+/* Whether satellites can be shown at this moment */
+const satsOn = (ms) => state.showSats && !state.playing && SATS.some((s) => satUsable(s.id, ms));
+const satUsable = (id, ms) => !!satRecs[id] && Math.abs(ms - satRecs[id].epoch) < SAT_VALID;
+
+/* Where a satellite is: the point beneath it, height, speed, and whether the sun reaches it */
+function satPos(id, ms) {
+  const when = new Date(ms);
+  const pv = satLib.propagate(satRecs[id].rec, when);
+  if (!pv || !pv.position) return null;
+  const gmst = satLib.gstime(when);
+  const g = satLib.eciToGeodetic(pv.position, gmst);
+  const ecf = satLib.eciToEcf(pv.position, gmst);
+  const { decl, H } = solarAngles(ms, 0);
+  // the sun's direction, turning with the Earth; in shadow when behind the Earth and within its width
+  const s = [Math.cos(decl) * Math.cos(-H), Math.cos(decl) * Math.sin(-H), Math.sin(decl)];
+  const along = ecf.x * s[0] + ecf.y * s[1] + ecf.z * s[2];
+  const off = Math.sqrt(Math.max(0, ecf.x ** 2 + ecf.y ** 2 + ecf.z ** 2 - along ** 2));
+  return {
+    lat: g.latitude / RAD, lon: g.longitude / RAD, height: g.height, ecf,
+    speed: Math.hypot(pv.velocity.x, pv.velocity.y, pv.velocity.z) * 3600,
+    lit: along > 0 || off > EARTH_KM,
+  };
+}
+/* Its direction in the sky from the chosen place */
+function satLook(pos) {
+  const { lat, lon } = state.place;
+  const a = satLib.ecfToLookAngles({ latitude: lat * RAD, longitude: lon * RAD, height: 0 }, pos.ecf);
+  return { az: ((a.azimuth / RAD) + 360) % 360, alt: a.elevation / RAD };
+}
+/* You can see it when it is up and sunlit and your own sky is dark */
+function satSeen(id, ms) {
+  if (sunAt(ms).altitude > -6) return null;
+  const pos = satPos(id, ms);
+  if (!pos || !pos.lit) return null;
+  const look = satLook(pos);
+  return look.alt >= PASS_MIN_ALT ? look : null;
+}
+
+/* Visible ISS passes that begin within one UTC day, worked out once per day and place */
+const passCache = new Map();
+function passesOn(dayNo) {
+  const key = `${dayNo}|${state.place.lat}|${state.place.lon}`;
+  if (passCache.has(key)) return passCache.get(key);
+  const t0 = dayNo * 864e5, out = [], STEP = 30e3, FINE = 5e3;
+  let was = satSeen('iss', t0 - STEP);
+  for (let t = t0; t < t0 + 864e5; t += STEP) {
+    const seen = satSeen('iss', t);
+    if (seen && !was) {
+      let a = t, b = t;
+      while (satSeen('iss', a - FINE)) a -= FINE;
+      while (satSeen('iss', b + FINE)) b += FINE;
+      let top = { alt: -1 }, topT = a;
+      for (let u = a; u <= b; u += FINE) { const l = satSeen('iss', u); if (l && l.alt > top.alt) { top = l; topT = u; } }
+      if (b - a >= 60e3 && top.alt >= 15) out.push({ start: a, end: b, from: satSeen('iss', a).az, to: satSeen('iss', b).az, top: top.alt, topT });
+    }
+    was = seen;
+    // nothing to see in daylight: skip ahead in bigger steps
+    if (!seen && sunAt(t).altitude > 0) t += 9 * STEP;
+  }
+  if (passCache.size > 60) passCache.clear();
+  passCache.set(key, out);
+  return out;
+}
+/* The pass under way or the next one, as far ahead as the orbit can be trusted */
+function nextPass(ms) {
+  if (!satUsable('iss', ms)) return null;
+  const last = satRecs.iss.epoch + SAT_VALID;
+  for (let d = Math.floor(ms / 864e5) - (ms % 864e5 < 36e5 ? 1 : 0); d * 864e5 < last; d++) {
+    const p = passesOn(d).find((q) => q.end > ms);
+    if (p) return p;
+  }
+  return null;
+}
+/* "ISS visible tonight 18:42 · 4 min · look W" */
+function passText(p, ms) {
+  const tz = state.place.tz;
+  if (p.start <= ms) return `ISS visible now · look ${compass(satLook(satPos('iss', ms)).az)}`;
+  const a = tzParts(ms, tz), b = tzParts(p.start, tz);
+  const days = Math.round((Date.UTC(b.y, b.m, b.d) - Date.UTC(a.y, a.m, a.d)) / 864e5);
+  const wd = new Intl.DateTimeFormat(undefined, { timeZone: tz, weekday: 'short' }).format(p.start);
+  const when = days === 0 ? (b.h >= 17 ? 'tonight ' : 'today ') : days === 1 ? 'tomorrow ' : `${wd} `;
+  return `ISS visible ${when}${fmtTime(p.start, tz)} · ${Math.max(1, Math.round((p.end - p.start) / 60e3))} min · look ${compass(p.from)}`;
+}
+function updatePassTag(now) {
+  const btn = $('iss-pass');
+  const p = state.view === 'sky' && !saver && satsOn(now) ? nextPass(now) : null;
+  btn.hidden = !p;
+  if (!p) return;
+  btn.textContent = passText(p, now);
+  btn.setAttribute('aria-label', `${btn.textContent}, up to ${Math.round(p.top)}° high. Show it in the sky`);
+  btn.classList.toggle('now', p.start <= now);
+}
+
+/* Paper cut-outs: a body with solar wings */
+function paperSat(id, x, y, s, faded) {
+  ctx.save();
+  if (faded) ctx.globalAlpha *= 0.6;
+  ctx.translate(x, y);
+  ctx.rotate(-0.35);
+  const box = (l, t, w, h, col) => { ctx.fillStyle = col; ctx.fillRect(l * s, t * s, w * s, h * s); };
+  const GOLD = '#f0b04a', BODY = '#fff8ea', BLUE = '#8fb4e8';
+  withShadow(4, 2, 0.45, () => {
+    if (id === 'iss') {
+      box(-1.5, -0.08, 3, 0.16, BODY);
+      for (const l of [-1.5, -1.02, 0.66, 1.14]) { box(l, -0.85, 0.36, 0.7, GOLD); box(l, 0.15, 0.36, 0.7, GOLD); }
+      box(-0.2, -0.5, 0.4, 1, BODY);
+    } else if (id === 'css') {
+      box(-1.3, -0.24, 0.85, 0.48, BLUE); box(0.45, -0.24, 0.85, 0.48, BLUE);
+      box(-0.5, -0.12, 1, 0.24, BODY); box(-0.16, -0.75, 0.32, 1.3, BODY);
+    } else {
+      box(-0.9, -0.55, 0.5, 1.1, BLUE); box(0.4, -0.55, 0.5, 1.1, BLUE);
+      box(-0.45, -0.06, 0.9, 0.12, BODY); box(-0.26, -0.8, 0.52, 1.6, BODY);
+    }
+  });
+  ctx.restore();
+}
+function satLabel(text, x, y, dark) {
+  ctx.font = `800 11px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = dark ? 'rgba(16,20,46,0.8)' : 'rgba(255,248,234,0.8)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = dark ? '#fff8ea' : '#26283e';
+  ctx.fillText(text, x, y);
+}
+
+/* Earth view: each satellite over the point beneath it, with the ISS's (or the picked one's) next orbit */
+function drawSatsOnGlobe(now, project, marker, R, W, H) {
+  satSpots = [];
+  if (!satsOn(now)) return;
+  const track = saver || !pickedSat ? 'iss' : pickedSat;
+  if (satUsable(track, now)) {
+    const key = Math.floor(now / 60e3);
+    if (!satTracks[track] || satTracks[track].key !== key) {
+      const period = (2 * Math.PI) / satRecs[track].rec.no; // minutes
+      const pts = [];
+      for (let m = 1; m <= period; m++) { const q = satPos(track, (key + m) * 60e3); if (q) pts.push(q); }
+      satTracks[track] = { key, pts };
+    }
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,248,234,0.85)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.setLineDash([1, 6]);
+    ctx.beginPath();
+    let pen = false;
+    for (const p of [satPos(track, now), ...satTracks[track].pts]) {
+      const q = p && project(p.lon, p.lat);
+      if (!q || !q.front) { pen = false; continue; }
+      pen ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y);
+      pen = true;
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  const s = clamp(R * 0.03, 8, 15);
+  for (const sat of SATS) {
+    if (saver && sat.id !== 'iss') continue;
+    if (!satUsable(sat.id, now)) continue;
+    const pos = satPos(sat.id, now);
+    if (!pos) continue;
+    let q = project(pos.lon, pos.lat);
+    // round the back, the ISS (or the one picked) keeps a faded marker at the rim, like the sun
+    const back = !q.front;
+    if (back && (saver || (sat.id !== 'iss' && sat.id !== pickedSat))) continue;
+    if (back) q = marker(pos.lat, pos.lon);
+    if (q.x < -20 || q.x > W + 20 || q.y < -20 || q.y > H + 20) continue;
+    paperSat(sat.id, q.x, q.y, s, back || !pos.lit);
+    satLabel(sat.name, q.x, q.y + s + 9, true);
+    satSpots.push({ id: sat.id, x: q.x, y: q.y, pos });
+  }
+}
+/* The card for a tapped satellite; returns its box, like the city card */
+function drawSatCard(now, W, lo, hi) {
+  const spot = satSpots.find((p) => p.id === pickedSat);
+  if (!spot || spot.x < 0 || spot.x > W) return null;
+  const { pos } = spot;
+  const sat = SATS.find((p) => p.id === pickedSat);
+  const num = (v) => Math.round(v).toLocaleString();
+  const lines = [
+    [sat.full, `800 17px ${FONT}`, '#3a2f1c'],
+    [`${num(pos.height)} km up · ${num(Math.round(pos.speed / 100) * 100)} km/h`, `800 14px ${FONT}`, '#c0582a'],
+    [`Over ${Math.abs(pos.lat).toFixed(1)}° ${pos.lat >= 0 ? 'N' : 'S'}, ${Math.abs(pos.lon).toFixed(1)}° ${pos.lon >= 0 ? 'E' : 'W'}`, `600 13px ${FONT}`, '#6b5d4c'],
+    [pos.lit ? 'In sunlight' : 'In the Earth’s shadow', `600 13px ${FONT}`, '#6b5d4c'],
+  ];
+  const p = sat.id === 'iss' ? nextPass(now) : null;
+  if (p) lines.push([`From ${state.place.name.split(',')[0]}: ${passText(p, now).replace(/^ISS /, '')}`, `700 12px ${FONT}`, '#4c5470']);
+  let w = 0;
+  lines.forEach(([t, f], i) => { ctx.font = f; w = Math.max(w, ctx.measureText(t).width + (i ? 0 : 26)); });
+  const cw = Math.min(w + 32, W - 24), ch = lines.length * 21 + 20;
+  let x = spot.x + 24;
+  if (x + cw > W - 12) x = spot.x - 24 - cw;
+  let y = spot.y - ch / 2;
+  if (x < 12) { x = clamp(spot.x - cw / 2, 12, W - 12 - cw); y = spot.y + 34 + ch < hi ? spot.y + 34 : spot.y - 24 - ch; }
+  y = clamp(y, lo, Math.max(lo, hi - ch));
+  withShadow(10, 4, 0.45, () => { ctx.fillStyle = rgb(PAPER); ctx.beginPath(); ctx.roundRect(x, y, cw, ch, 10); ctx.fill(); });
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  lines.forEach(([t, f, col], i) => { ctx.font = f; ctx.fillStyle = col; ctx.fillText(t, x + 16, y + 21 + i * 21, cw - (i ? 32 : 58)); });
+  const xx = x + cw - 20, yy = y + 20;
+  ctx.strokeStyle = '#6b5d4c'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(xx - 5, yy - 5); ctx.lineTo(xx + 5, yy + 5); ctx.moveTo(xx + 5, yy - 5); ctx.lineTo(xx - 5, yy + 5); ctx.stroke();
+  return { x, y, w: cw, h: ch, text: lines.map(([t]) => t).join(', ') };
+}
+
+/* Sky view: any satellite above the horizon, on its path across the sky */
+function drawSatsInSky(now, sun, ink, dark) {
+  if (!satsOn(now)) return;
+  const { X, Y } = view;
+  for (const sat of SATS) {
+    if (!satUsable(sat.id, now)) continue;
+    const pos = satPos(sat.id, now);
+    if (!pos) continue;
+    const look = satLook(pos);
+    if (look.alt < 0) continue;
+    // its path from rising to setting
+    const path = [];
+    const at = (t) => { const q = satPos(sat.id, t); return q && satLook(q); };
+    for (let t = now; t > now - 20 * 60e3; t -= 15e3) { const l = at(t); if (!l || l.alt < 0) break; path.unshift(l); }
+    for (let t = now + 15e3; t < now + 20 * 60e3; t += 15e3) { const l = at(t); if (!l || l.alt < 0) break; path.push(l); }
+    ctx.save();
+    ctx.setLineDash([1, 6]);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = rgb(ink, 0.6);
+    strokeLine(path);
+    ctx.restore();
+    const seen = pos.lit && sun.altitude < -6;
+    const x = X(look.az), y = Y(look.alt);
+    paperSat(sat.id, x, y, 13, !seen);
+    satLabel(seen ? `${sat.name} · visible` : sat.name, x, y + 23, dark);
+  }
 }
 
 /* ---------- Screensaver ---------- */
@@ -2599,6 +2898,9 @@ function updateUI() {
     }
   }
 
+  loadSats();
+  updatePassTag(now);
+
   // Phone summary line
   $('mini-live').hidden = !state.live;
   $('mini-time').textContent = fmtTime(now, tz);
@@ -2645,6 +2947,7 @@ function updateUI() {
   $('show-analemma').checked = state.showAnalemma;
   $('show-moon').checked = state.showMoon;
   $('show-tides').checked = state.showTides;
+  $('show-sats').checked = state.showSats;
   $('speed').value = String(state.speed);
 
   let note = `Times shown in ${tz.replace(/_/g, ' ')}.`;
@@ -2693,6 +2996,7 @@ function setPlace(place) {
   const wasLive = state.live;
   state.place = place;
   day = null; refs = null;
+  pickedSat = null;
   picked = state.view === 'earth' ? placeCity() : null;
   if (wasLive) syncToNow();
   saveSettings();
@@ -2839,6 +3143,19 @@ function bind() {
     refresh();
   });
   $('show-tides').addEventListener('change', () => { state.showTides = $('show-tides').checked; saveSettings(); refresh(); });
+  $('show-sats').addEventListener('change', () => { state.showSats = $('show-sats').checked; pickedSat = null; saveSettings(); refresh(); });
+  // The next visible ISS pass: a tap jumps to when it is highest
+  $('iss-pass').addEventListener('click', () => {
+    const p = nextPass(selectedInstant());
+    if (!p) return;
+    dismissIntro(); stopPlay(); leaveLive();
+    // the clock works in whole minutes: take the one nearest the top that is inside the pass
+    const mins = [Math.floor(p.topT / 6e4), Math.ceil(p.topT / 6e4)].map((m) => m * 6e4);
+    const q = tzParts(mins.find((m) => m >= p.start && m <= p.end) || mins[1], state.place.tz);
+    setDate(q.y, q.m, q.d);
+    state.minutes = q.h * 60 + q.min;
+    refresh();
+  });
 
   // Drag along the path to set the time
   const pick = (e) => {
@@ -2885,7 +3202,7 @@ function bind() {
   }
   $('date').addEventListener('change', dismissIntro);
   $('m-close').addEventListener('click', closeMoonPop);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); if (picked && !saver) pickCity(null); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); if ((picked || pickedSat) && !saver) pickCity(null); } });
 
   // Phones: the timeline card opens from its one-line summary
   const setControlsOpen = (open) => {
@@ -2929,9 +3246,10 @@ function bind() {
     else if (state.view === 'earth' && e.pointerType === 'mouse') {
       const r = canvas.getBoundingClientRect();
       const x = e.clientX - r.left, y = e.clientY - r.top;
-      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && cityAt(x, y, 12)) ? 'pointer' : '';
+      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && (satNear(x, y, 16) || cityAt(x, y, 12))) ? 'pointer' : '';
     }
   });
+  const satNear = (x, y, reach) => satSpots.find((p) => Math.hypot(p.x - x, p.y - y) < reach);
   const onCard = (x, y) => !!cardBox && x >= cardBox.x && x <= cardBox.x + cardBox.w && y >= cardBox.y && y <= cardBox.y + cardBox.h;
   const onCardClose = (x, y) => onCard(x, y) && x > cardBox.x + cardBox.w - 40 && y < cardBox.y + 40;
   // A tap on the globe (not a drag or pinch) opens the city's card there, or closes the open one
@@ -2940,8 +3258,10 @@ function bind() {
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (onCard(x, y)) { if (onCardClose(x, y)) pickCity(null); return; }
+    const sat = satNear(x, y, e.pointerType === 'mouse' ? 16 : 24);
+    if (sat) { picked = null; pickedSat = sat.id; render(); return; }
     const city = cityAt(x, y, e.pointerType === 'mouse' ? 12 : 22);
-    if (city || picked) pickCity(city);
+    if (city || picked || pickedSat) pickCity(city);
   };
   const endDrag = (e) => {
     touches.delete(e.pointerId);
@@ -3004,6 +3324,7 @@ function bind() {
     if (state.view !== 'earth') { state.view = 'earth'; saveSettings(); santaFollow = true; }
     else santaFollow = !santaFollow;
     picked = null;
+    pickedSat = null;
     if (santaFollow) {
       // close in over Ireland while he's delivering; further out while he's flying
       globeZoom = ['between', 'delivering'].includes(sa.phase) ? ZOOM_MAX : ['flying', 'returning'].includes(sa.phase) ? 2.2 : 1.6;
@@ -3019,6 +3340,7 @@ function bind() {
     b.addEventListener('click', () => {
       state.view = b.dataset.view;
       picked = null;
+      pickedSat = null;
       canvas.style.cursor = '';
       globeTurn = null;
       santaFollow = false;
@@ -3028,9 +3350,18 @@ function bind() {
     });
   }
 
+  // The Santa and ISS buttons hang under the top bar, which wraps to two rows on narrow phones
+  const bar = document.querySelector('#hud-top .bar');
+  new ResizeObserver(() => { if (bar.offsetHeight) document.documentElement.style.setProperty('--bar-bottom', `${Math.round(bar.getBoundingClientRect().bottom)}px`); }).observe(bar);
   const ro = new ResizeObserver(() => { if (day) render(); });
   for (const el of [canvas, $('hud-top'), $('hud-bottom')]) ro.observe(el);
   new ResizeObserver(() => { if (day) drawEarthCard(selectedInstant()); }).observe($('e-diagram'));
+
+  // Satellites cross the sky in minutes, so live views with one in are redrawn every second
+  setInterval(() => {
+    if (!state.live || saver || TV || document.hidden || !day || !satsOn(Date.now())) return;
+    if (state.view === 'earth' || SATS.some((s) => satUsable(s.id, Date.now()) && (satLook(satPos(s.id, Date.now()) || { ecf: { x: 0, y: 0, z: 0 } }).alt > 0))) render();
+  }, 1000);
 
   // Keep live mode ticking
   setInterval(() => {

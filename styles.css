@@ -707,7 +707,7 @@ input[type="range"]::-moz-range-thumb {
 .santa-btn {
   position: fixed;
   left: 50%;
-  top: calc(var(--edge) + 52px);
+  top: calc(var(--bar-bottom, 64px) + 10px);
   transform: translateX(-50%) rotate(-1deg);
   z-index: 2;
   border: 0;
@@ -725,3 +725,23 @@ input[type="range"]::-moz-range-thumb {
 
 /* Place card: share link */
 .share-btn { margin-top: 8px; }
+
+/* Sky view: the next visible pass of the space station */
+.iss-pass {
+  position: fixed;
+  left: 50%;
+  top: calc(var(--bar-bottom, 64px) + 10px);
+  transform: translateX(-50%);
+  z-index: 2;
+  height: 30px;
+  border: 0;
+  color: #3a2f1c;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.iss-pass.now { background: #ffc23d; }
+.iss-pass:has(+ .santa-btn:not([hidden])) { top: calc(var(--bar-bottom, 64px) + 56px); }
+.iss-pass[hidden], .saver .iss-pass { display: none; }

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sun Path — the sun across the sky, any day of the year</title>
   <meta name="description" content="See the path of the sun from sunrise to sunset for any date and place, drawn against the horizon.">
-  <link rel="stylesheet" href="styles.css?v=20261220c">
+  <link rel="stylesheet" href="styles.css?v=20261223a">
 </head>
 <body>
   <canvas id="sky" role="img" aria-label="Sun path over the horizon" title="Drag along the path to move the sun"></canvas>
@@ -52,6 +52,7 @@
           <label class="check"><input type="checkbox" id="show-analemma"> Analemma</label>
           <label class="check"><input type="checkbox" id="show-moon"> Moon</label>
           <label class="check"><input type="checkbox" id="show-tides"> Tides</label>
+          <label class="check"><input type="checkbox" id="show-sats"> Satellites</label>
           <button type="button" class="btn saver-btn" id="start-saver">Start screensaver</button>
 
           <p class="tz" id="tz-note"></p>
@@ -133,6 +134,7 @@
   </footer>
 
   <!-- 24–25 December: track Santa on the globe -->
+  <button type="button" class="chip iss-pass" id="iss-pass" hidden></button>
   <button type="button" class="chip santa-btn" id="santa-btn" hidden aria-pressed="false">🎅 Track Santa</button>
 
   <!-- Earth view: zoom and recentre -->
@@ -166,6 +168,6 @@
     </div>
   </div>
 
-  <script type="module" src="script.js?v=20261222h"></script>
+  <script type="module" src="script.js?v=20261223a"></script>
 </body>
 </html>
