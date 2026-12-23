@@ -149,6 +149,8 @@ body {
   border: 2px solid var(--ink);
 }
 .place-card[hidden] { display: none; }
+/* the open menu goes in front of the globe's buttons and the timeline */
+.hud-top:has(.place-card:not([hidden])) { z-index: 30; }
 
 .card-title {
   margin: 0 0 8px;
@@ -323,7 +325,7 @@ input[type="range"]::-moz-range-thumb {
   .bar { flex-wrap: wrap; }
   .mode { margin-left: 0; height: 32px; font-size: 0.85rem; }
   .place-coords { display: none; }
-  .place-card { width: min(320px, calc(100vw - 2 * var(--edge))); }
+  .place-card { width: min(320px, calc(100vw - 2 * var(--edge))); max-height: calc(100dvh - 134px); } /* ends above the bottom bar */
   .stat { padding: 8px 8px; }
   .stat .k { font-size: 0.62rem; letter-spacing: 0.03em; }
   .stat .v { font-size: 1.05rem; }
@@ -335,6 +337,12 @@ input[type="range"]::-moz-range-thumb {
   .row > * { min-width: 0; }
   .row input[type="date"] { width: 100%; }
   .btn { min-width: 0; }
+}
+
+/* Phones: lined up with the screen's edge, as there isn't room for it from the button across */
+@media (max-width: 520px) {
+  .place-wrap { position: static; }
+  .place-card { top: auto; left: var(--edge); margin-top: 6px; }
 }
 
 /* ---------- Paper craft finish ---------- */
