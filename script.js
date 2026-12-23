@@ -2566,7 +2566,6 @@ function drawSatsOnGlobe(now, project, marker, R, W, H) {
   }
   const s = clamp(R * 0.03, 8, 15);
   for (const sat of SATS) {
-    if (saver && sat.id !== 'iss') continue;
     if (!satUsable(sat.id, now)) continue;
     const pos = satPos(sat.id, now);
     if (!pos) continue;
