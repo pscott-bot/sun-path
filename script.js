@@ -2024,7 +2024,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     ctx.restore();
     return { x: x0, y: y0, w: cw, h: ch, text: [c.name, c.country, `${time} ${day}`, wx].filter(Boolean).join(', ') };
   };
-  if (saver && saver.city && saver.city.show > 0.01) cityCard(saver.city, saver.city.show, false);
+  const tourCard = saver && saver.city && saver.city.show > 0.01 ? cityCard(saver.city, saver.city.show, false) : null;
 
   const body = Math.max(6, Math.min(14, R * 0.035));
   if (state.showMoon) {
@@ -2033,7 +2033,21 @@ function renderEarth(W, H, topInset, bottomInset) {
     const litAngle = Math.atan2(-(sv.y - mv.y), sv.x - mv.x);
     const il = getMoonIllumination(new Date(now));
     // (in the screensaver, off-screen markers are left out when zoomed in: they'd sit at a screen edge)
-    if (mm.front || !(saver && globeZoom > 1.3)) paperMoon(mm.x, mm.y, body * 1.1, il.fraction, litAngle, !mm.front);
+    if (mm.front || !(saver && globeZoom > 1.3)) {
+      const mr = body * (saver ? 1.6 : 1.1); // bigger from across the room, so its shape shows
+      paperMoon(mm.x, mm.y, mr, il.fraction, litAngle, !mm.front);
+      // its phase underneath, or above if the tour's city card is in the way (or not at all)
+      const size = saver ? 14 : 11, text = `${moonPhaseName(il.phase)} · ${Math.round(il.fraction * 100)}%`;
+      ctx.save();
+      ctx.font = `800 ${size}px ${FONT}`;
+      const half = ctx.measureText(text).width / 2 + 4;
+      const clear = (y) => !tourCard || mm.x + half < tourCard.x || mm.x - half > tourCard.x + tourCard.w
+        || y + size < tourCard.y || y - size > tourCard.y + tourCard.h;
+      const ly = [mm.y + mr + size, mm.y - mr - size].find(clear);
+      if (!mm.front) ctx.globalAlpha = 0.7;
+      if (ly !== undefined) satLabel(text, mm.x, ly, true, size);
+      ctx.restore();
+    }
   }
 
   // The sun, where it is overhead
@@ -2523,8 +2537,8 @@ function paperSat(id, x, y, s, faded) {
   });
   ctx.restore();
 }
-function satLabel(text, x, y, dark) {
-  ctx.font = `800 11px ${FONT}`;
+function satLabel(text, x, y, dark, size = 11) {
+  ctx.font = `800 ${size}px ${FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
