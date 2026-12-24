@@ -1618,14 +1618,14 @@ function renderEarth(W, H, topInset, bottomInset) {
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
   }
 
-  // Globe size and position: between the top bar and the timeline card, leaving room for the caption
+  const santa = santaAt(now);
+  // Globe size and position: between the top bar and the timeline card, leaving room for Santa's caption on phones
   const top = saver ? H * 0.06 : topInset - 10;
-  const bottom = saver ? H * 0.94 - 64 : bottomInset - 74;
+  const bottom = saver ? H * 0.94 - 64 : bottomInset - (santa && isPhone() ? 56 : 20);
   const R = Math.max(60, Math.min(W * 0.44, (bottom - top) / 2 - 6)) * globeZoom;
   if (globeZoom >= 2) loadEarthDetail();
   const cx = W / 2 + shift.x, cy = top + (bottom - top) / 2 + shift.y;
 
-  const santa = santaAt(now);
   if (!santa) santaFollow = false;
   if (santaFollow && santa && !saver) globeTurn = { lat: clamp(santa.pos[0], -85, 85), lon: santa.pos[1] };
   const c0 = globeTurn || { lat: state.place.lat, lon: state.place.lon };
@@ -2003,7 +2003,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     if (closable || W < 700) {
       // whichever side is clear of the screen's edges and of the cards and buttons over the globe
       const origin = canvas.getBoundingClientRect();
-      const blocks = ['moon-card', 'earth-card', 'globe-ctl'].map((id) => $(id).getBoundingClientRect()).filter((b) => b.width)
+      const blocks = ['moon-card', 'earth-card', 'side-ctl'].map((id) => $(id).getBoundingClientRect()).filter((b) => b.width)
         .map((b) => ({ l: b.left - origin.left - 6, r: b.right - origin.left + 6, t: b.top - origin.top - 6, b: b.bottom - origin.top + 6 }));
       const lo = topInset, hi = Math.max(lo, (saver ? H - 20 : bottomInset - 10) - ch); // (the screensaver has no controls)
       const midX = clamp(q.x - cw / 2, 12, W - 12 - cw), midY = clamp(q.y - ch / 2, lo, hi);
@@ -2047,6 +2047,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     if (mm.front || !(saver && globeZoom > 1.3)) {
       const mr = body * (saver ? 1.6 : 1.1); // bigger from across the room, so its shape shows
       paperMoon(mm.x, mm.y, mr, il.fraction, litAngle, !mm.front);
+      if (mm.x > 0 && mm.x < W && mm.y > topInset - 34 && mm.y < bottomInset) moonSpot = { x: mm.x, y: mm.y };
       // its phase underneath, or above if the tour's city card is in the way (or not at all)
       const size = saver ? 14 : 11, text = `${moonPhaseName(il.phase)} · ${Math.round(il.fraction * 100)}%`;
       ctx.save();
@@ -2106,7 +2107,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     }
   }
 
-  // Caption under the globe: day or night where you are, and what comes next
+  // Day or night where you are, and what comes next: captioned in the screensaver, and read out by screen readers
   const alt = sunAt(now).altitude;
   const name = state.place.name;
   let text;
@@ -2123,17 +2124,17 @@ function renderEarth(W, H, topInset, bottomInset) {
   const sub = `Sun overhead at ${Math.abs(ss.lat).toFixed(1)}° ${ss.lat >= 0 ? 'N' : 'S'}, ${Math.abs(ss.lon).toFixed(0)}° ${ss.lon >= 0 ? 'E' : 'W'}`;
   const moonUp = mpos.altitude > 0;
   const sub2 = state.showMoon ? `Moon ${moonUp ? 'up' : 'down'} in ${name} · overhead at ${Math.abs(sublunar.lat).toFixed(1)}° ${sublunar.lat >= 0 ? 'N' : 'S'}, ${Math.abs(sublunar.lon).toFixed(0)}° ${sublunar.lon >= 0 ? 'E' : 'W'}` : '';
-  // One paper card under the globe (pinned above the timeline card when zoomed in)
+  // One paper card under the globe; outside the screensaver, only Santa's progress on phones (wider screens have it in the Earth card)
   const f1 = `800 13px ${FONT}`, f2 = `600 11px ${FONT}`;
-  const lines = [[text, f1, '#3a2f1c'], [sub, f2, '#6b5d4c']];
-  if (sub2) lines.push([sub2, f2, '#4c5470']);
-  if (santa) lines.push([santaText(santa, tz), `800 12px ${FONT}`, '#b03a2e']);
+  const lines = saver ? [[text, f1, '#3a2f1c'], [sub, f2, '#6b5d4c']] : [];
+  if (saver && sub2) lines.push([sub2, f2, '#4c5470']);
+  if (santa && (saver || isPhone())) lines.push([santaText(santa, tz), `800 12px ${FONT}`, '#b03a2e']);
   let cw = 0;
   for (const [t, f] of lines) { ctx.font = f; cw = Math.max(cw, ctx.measureText(t).width); }
   cw = Math.min(cw + 24, W - 16);
   const ch = 12 + 18 + (lines.length - 1) * 15;
   const capTop = saver ? cy + R + 14 : Math.min(cy + R + 12, bottomInset - 14 - ch);
-  const capAlpha = saver ? clamp(1 - (globeZoom - 1.1) / 0.4, 0, 1) : 1;
+  const capAlpha = saver ? clamp(1 - (globeZoom - 1.1) / 0.4, 0, 1) : lines.length ? 1 : 0;
   ctx.save();
   ctx.globalAlpha = capAlpha;
   if (capAlpha > 0) withShadow(6, 2, 0.35, () => {
@@ -2162,6 +2163,8 @@ function renderEarth(W, H, topInset, bottomInset) {
   }
   ctx.restore();
 
+  placeMoonPop();
+
   // Zoom and recentre buttons
   $('globe-ctl').hidden = !!saver;
   $('zoom-in').disabled = globeZoom >= ZOOM_MAX;
@@ -2174,11 +2177,11 @@ function renderEarth(W, H, topInset, bottomInset) {
 }
 let earthView = null;
 
-/* Phones: the moon card pops up above the moon when it is tapped */
+/* The moon card pops up above the moon when it is clicked or tapped */
 function placeMoonPop() {
   const card = $('moon-card');
   if (!card.classList.contains('pop')) return;
-  if (!isPhone() || !state.showMoon) { closeMoonPop(); return; }
+  if (TV || saver || !state.showMoon || (state.view === 'earth' && !moonSpot)) { closeMoonPop(); return; }
   const w = card.offsetWidth, h = card.offsetHeight;
   const vw = window.innerWidth, vh = window.innerHeight;
   const m = moonSpot || { x: vw / 2, y: vh / 2 };
@@ -2187,6 +2190,15 @@ function placeMoonPop() {
   if (top < 8) top = m.y + 24;                 // no room: hang it below
   top = clamp(top, 8, vh - h - 8);
   card.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px) rotate(-0.5deg)`;
+}
+/* Whether a pointer is on the moon, with more reach for fingers */
+function moonNear(e) {
+  if (!moonSpot || TV || saver) return false;
+  const r = canvas.getBoundingClientRect();
+  return Math.hypot(e.clientX - r.left - moonSpot.x, e.clientY - r.top - moonSpot.y) < (e.pointerType === 'mouse' ? 18 : 28);
+}
+function toggleMoonPop() {
+  if ($('moon-card').classList.contains('pop')) closeMoonPop(); else openMoonPop();
 }
 function openMoonPop() {
   $('moon-card').classList.add('pop');
@@ -3064,7 +3076,6 @@ function saverFrame(now) {
 function startSaver(manual) {
   if (saver) return;
   stopPlay();
-  dismissIntro();
   closeMoonPop();
   saver = { start: performance.now(), manual, prevView: state.view, raf: 0, last: 0, startX: null, startY: null };
   state.live = true;
@@ -3095,12 +3106,70 @@ function stopSaver() {
   refresh();
 }
 
-/* Welcome card: goes when dismissed or as soon as the page is used */
-function dismissIntro() {
-  const el = $('intro');
-  if (!el || el.hidden || el.classList.contains('gone')) return;
-  el.classList.add('gone');
-  setTimeout(() => { el.hidden = true; }, 260);
+/* Hiding the controls: on their own once the mouse has been still, back when it moves.
+   Hidden with the button, they stay away: moving the mouse, a tap or a key only shows the
+   button again for a moment, to bring them back with. */
+const UI_IDLE = 5000;           // ms without the mouse moving
+const UI_IDLE_EDITING = 20000;  // longer with a date, number or list box in use
+const UI_PEEK = 3000;           // how long the button stays
+let uiHidden = null;            // null, 'idle' or 'button'
+function bindHideUI() {
+  const root = document.documentElement, btn = $('hide-ui');
+  let timer = 0, peekTimer = 0, mouse = null, pressed = false;
+  const arm = () => {
+    clearTimeout(timer);
+    // (touch screens have no cursor to go still)
+    if (uiHidden || !matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const el = document.activeElement;
+    const editing = el && el.matches('input[type="date"], input[type="number"], select');
+    timer = setTimeout(() => {
+      if (pressed || saver || !$('place-card').hidden) arm(); else hide('idle');
+    }, editing ? UI_IDLE_EDITING : UI_IDLE);
+  };
+  const label = (text) => { btn.setAttribute('aria-label', text); btn.title = text; };
+  const peek = () => {
+    root.classList.add('ui-peek');
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(() => root.classList.remove('ui-peek'), UI_PEEK);
+  };
+  const hide = (how) => {
+    uiHidden = how;
+    clearTimeout(timer);
+    root.classList.add('ui-hidden');
+    if (how === 'button') { closeMoonPop(); label('Show the controls'); peek(); }
+  };
+  const show = () => {
+    uiHidden = null;
+    clearTimeout(peekTimer);
+    root.classList.remove('ui-hidden', 'ui-peek');
+    label('Hide the controls');
+    arm();
+  };
+  btn.addEventListener('click', () => { if (uiHidden) show(); else hide('button'); });
+  addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    // browsers also send a move when the page changes under a still mouse
+    if (mouse && mouse.x === e.clientX && mouse.y === e.clientY) return;
+    mouse = { x: e.clientX, y: e.clientY };
+    if (uiHidden === 'idle') show(); else if (uiHidden) peek(); else arm();
+  }, true);
+  addEventListener('pointerdown', (e) => {
+    pressed = true;
+    if (!uiHidden || saver) { arm(); return; }
+    if (btn.contains(e.target)) return;
+    // the globe still turns, zooms and opens cards; in the sky a press would move the sun, so it does nothing else
+    if (state.view !== 'earth') { e.preventDefault(); e.stopPropagation(); }
+    if (uiHidden === 'idle') show(); else peek();
+  }, true);
+  for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => { pressed = false; }, true);
+  addEventListener('keydown', (e) => {
+    if (e.repeat || saver) return;
+    if (!uiHidden) arm();
+    else if (uiHidden === 'idle' || e.key === 'Escape') show();
+    else { peek(); btn.focus(); }
+  }, true);
+  addEventListener('wheel', arm, { capture: true, passive: true });
+  arm();
 }
 function closeMoonPop() {
   const card = $('moon-card');
@@ -3177,15 +3246,16 @@ function updateUI() {
   for (const b of document.querySelectorAll('.view-switch button')) b.setAttribute('aria-pressed', String(b.dataset.view === state.view));
   document.documentElement.classList.toggle('earth-view', state.view === 'earth' && !TV);
 
-  // Christmas: Santa tracker button
+  // Christmas: Santa tracker button, in the Earth view only
   {
-    const sa = santaAt(now);
     const btn = $('santa-btn');
+    const sa = state.view === 'earth' ? santaAt(now) : null;
     btn.hidden = !sa;
-    if (sa) {
-      const earth = state.view === 'earth';
-      btn.textContent = !earth ? '🎅 Track Santa' : santaFollow ? '🎅 Following Santa' : '🎅 Follow Santa';
-      btn.setAttribute('aria-pressed', String(earth && santaFollow));
+    $('e-santa').hidden = !sa;
+    if (sa) $('e-santa').textContent = santaText(sa, tz);
+    if (!btn.hidden) {
+      btn.textContent = santaFollow ? '🎅 Following Santa' : '🎅 Follow Santa';
+      btn.setAttribute('aria-pressed', String(santaFollow));
     }
   }
 
@@ -3441,7 +3511,7 @@ function bind() {
   $('iss-pass').addEventListener('click', () => {
     const p = nextPass(selectedInstant());
     if (!p) return;
-    dismissIntro(); stopPlay(); leaveLive();
+    stopPlay(); leaveLive();
     // the clock works in whole minutes: take the one nearest the top that is inside the pass
     const mins = [Math.floor(p.topT / 6e4), Math.ceil(p.topT / 6e4)].map((m) => m * 6e4);
     const q = tzParts(mins.find((m) => m >= p.start && m <= p.end) || mins[1], state.place.tz);
@@ -3467,7 +3537,6 @@ function bind() {
     refresh();
   };
   canvas.addEventListener('pointerdown', (e) => {
-    dismissIntro();
     if (state.view === 'earth') {
       // Earth view: one finger turns the globe, two pinch to zoom
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -3482,20 +3551,11 @@ function bind() {
       }
       return;
     }
-    if (isPhone() && moonSpot) {
-      const r = canvas.getBoundingClientRect();
-      if (Math.hypot(e.clientX - r.left - moonSpot.x, e.clientY - r.top - moonSpot.y) < 28) { openMoonPop(); return; }
-    }
-    dismissIntro();
+    if (moonNear(e)) { toggleMoonPop(); return; }
     stopPlay(); dragging = true; canvas.setPointerCapture(e.pointerId); holdBubble('time'); pick(e);
   });
-  $('intro-ok').addEventListener('click', dismissIntro);
-  for (const id of ['date', 'day', 'time', 'play', 'now', 'mini-sum', 'mini-play', 'place-btn']) {
-    $(id).addEventListener(id === 'day' || id === 'time' ? 'input' : 'click', dismissIntro);
-  }
-  $('date').addEventListener('change', dismissIntro);
   $('m-close').addEventListener('click', closeMoonPop);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); dismissIntro(); if ((picked || pickedSat || pickedFeed) && !saver) pickCity(null); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMoonPop(); if ((picked || pickedSat || pickedFeed) && !saver) pickCity(null); } });
 
   // Phones: the timeline card opens from its one-line summary
   const setControlsOpen = (open) => {
@@ -3510,7 +3570,6 @@ function bind() {
       stopPlay(); leaveLive();
       setDate(state.y, state.m, state.d + Number(b.dataset.step));
       refresh();
-      dismissIntro();
     });
   }
   $('ctl-close').addEventListener('click', () => setControlsOpen(false));
@@ -3539,8 +3598,8 @@ function bind() {
     else if (state.view === 'earth' && e.pointerType === 'mouse') {
       const r = canvas.getBoundingClientRect();
       const x = e.clientX - r.left, y = e.clientY - r.top;
-      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && (satNear(x, y, 16) || feedNear(x, y, 12) || cityAt(x, y, 12))) ? 'pointer' : '';
-    }
+      canvas.style.cursor = onCardClose(x, y) || (!onCard(x, y) && (moonNear(e) || satNear(x, y, 16) || feedNear(x, y, 12) || cityAt(x, y, 12))) ? 'pointer' : '';
+    } else if (e.pointerType === 'mouse') canvas.style.cursor = moonNear(e) ? 'pointer' : '';
   });
   const satNear = (x, y, reach) => satSpots.find((p) => Math.hypot(p.x - x, p.y - y) < reach);
   const feedNear = (x, y, reach) => feedSpots.find((p) => Math.hypot(p.x - x, p.y - y) < reach);
@@ -3552,6 +3611,8 @@ function bind() {
     const r = canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (onCard(x, y)) { if (onCardClose(x, y)) pickCity(null); return; }
+    if (moonNear(e)) { if (picked || pickedSat || pickedFeed) pickCity(null); toggleMoonPop(); return; }
+    closeMoonPop();
     const sat = satNear(x, y, e.pointerType === 'mouse' ? 16 : 24);
     if (sat) { picked = pickedFeed = null; pickedSat = sat.id; render(); return; }
     const feed = feedNear(x, y, e.pointerType === 'mouse' ? 12 : 20);
@@ -3612,13 +3673,11 @@ function bind() {
   for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) window.addEventListener(type, saverInput, { capture: true, passive: false });
   document.addEventListener('fullscreenchange', () => { if (saver && saver.manual && !document.fullscreenElement && performance.now() - saver.start > 1000) stopSaver(); });
 
-  // Christmas: switch to the globe and follow Santa round Ireland
+  // Christmas: follow Santa round Ireland on the globe
   $('santa-btn').addEventListener('click', () => {
-    dismissIntro();
     const sa = santaAt(selectedInstant());
     if (!sa) return;
-    if (state.view !== 'earth') { state.view = 'earth'; saveSettings(); santaFollow = true; }
-    else santaFollow = !santaFollow;
+    santaFollow = !santaFollow;
     picked = null;
     pickedSat = pickedFeed = null;
     if (santaFollow) {
@@ -3653,6 +3712,8 @@ function bind() {
   for (const el of [canvas, $('hud-top'), $('hud-bottom')]) ro.observe(el);
   new ResizeObserver(() => { if (day) drawEarthCard(selectedInstant()); }).observe($('e-diagram'));
 
+  if (!TV) bindHideUI();
+
   // Satellites cross the sky in minutes, so live views with one in are redrawn every second
   setInterval(() => {
     if (!state.live || saver || TV || document.hidden || !day || !satsOn(Date.now())) return;
@@ -3671,7 +3732,6 @@ loadSettings();
 syncAddress();
 if (TV) {
   document.documentElement.classList.add('tv');
-  $('intro').hidden = true;
   state.live = true;
 }
 syncToNow();

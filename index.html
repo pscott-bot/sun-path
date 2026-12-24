@@ -5,21 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sun Path — the sun across the sky, any day of the year</title>
   <meta name="description" content="See the path of the sun from sunrise to sunset for any date and place, drawn against the horizon.">
-  <link rel="stylesheet" href="styles.css?v=20261223c">
+  <link rel="stylesheet" href="styles.css?v=20261224j">
 </head>
 <body>
   <canvas id="sky" role="img" aria-label="Sun path over the horizon" title="Drag along the path to move the sun"></canvas>
 
   <header class="hud hud-top" id="hud-top">
     <div class="bar">
-      <h1 class="chip brand">Sun Path</h1>
-
       <div class="place-wrap" id="place-wrap">
-        <button type="button" class="chip place-btn" id="place-btn" aria-expanded="false" aria-controls="place-card">
-          <span class="place-name" id="place-name">Skerries</span>
-          <span class="place-coords" id="place-coords"></span>
-          <span class="caret" aria-hidden="true"></span>
-        </button>
+        <!-- The title, with the chosen place under it: the whole card opens the place menu -->
+        <div class="chip brand">
+          <div>
+            <h1>Sun Path</h1>
+            <button type="button" class="place-btn" id="place-btn" aria-expanded="false" aria-controls="place-card">
+              <span class="place-name" id="place-name">Skerries</span>
+              <span class="place-coords" id="place-coords"></span>
+              <span class="caret" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
 
         <div class="card place-card" id="place-card" hidden>
           <p class="card-title">Place</p>
@@ -85,6 +89,7 @@
       <span class="k">Earth, sun &amp; moon</span>
       <canvas id="e-diagram" class="e-diagram" aria-label=""></canvas>
       <span class="d" id="e-text"></span>
+      <span class="d e-santa" id="e-santa" hidden></span>
     </div>
   </header>
 
@@ -138,39 +143,23 @@
 
   <!-- 24–25 December: track Santa on the globe -->
   <button type="button" class="chip iss-pass" id="iss-pass" hidden></button>
-  <button type="button" class="chip santa-btn" id="santa-btn" hidden aria-pressed="false">🎅 Track Santa</button>
+  <button type="button" class="chip santa-btn" id="santa-btn" hidden aria-pressed="false">🎅 Follow Santa</button>
 
   <!-- Earth view: zoom and recentre -->
-  <div class="globe-ctl" id="globe-ctl" hidden>
-    <button type="button" class="chip" id="zoom-in" aria-label="Zoom in">+</button>
-    <button type="button" class="chip" id="zoom-out" aria-label="Zoom out">−</button>
-    <button type="button" class="chip" id="recentre" aria-label="Back to the whole globe">⌖</button>
-    <button type="button" class="chip saver-chip" id="saver-chip" aria-label="Start screensaver" title="Start screensaver">⛶</button>
+  <div class="side-ctl" id="side-ctl">
+    <div class="globe-ctl" id="globe-ctl" hidden>
+      <button type="button" class="chip" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" class="chip" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" class="chip" id="recentre" aria-label="Back to the whole globe">⌖</button>
+      <button type="button" class="chip saver-chip" id="saver-chip" aria-label="Start screensaver" title="Start screensaver">⛶</button>
+    </div>
+    <button type="button" class="chip" id="hide-ui" aria-label="Hide the controls" title="Hide the controls">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/><path class="slash" d="M4 20 20 4"/></svg>
+    </button>
   </div>
 
   <p class="saver-hint" id="saver-hint" hidden>Move the mouse, tap or press any key to exit</p>
 
-  <!-- Shown on load: how to use it -->
-  <div class="intro" id="intro" role="dialog" aria-labelledby="intro-title" aria-describedby="intro-list">
-    <div class="card intro-card">
-      <svg class="intro-art" viewBox="0 0 160 70" aria-hidden="true">
-        <path d="M14 60 Q80 -6 146 60" fill="none" stroke="#ffc23d" stroke-width="5" stroke-linecap="round"/>
-        <line x1="4" y1="60" x2="156" y2="60" stroke="#8a7a68" stroke-width="2" stroke-dasharray="3 4"/>
-        <circle cx="104" cy="26" r="10" fill="#ffc23d" stroke="#ff9f43" stroke-width="3"/>
-        <path d="M66 22 h22 m-6 -5 l6 5 l-6 5" fill="none" stroke="#36302b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <h2 id="intro-title">The sun across your sky</h2>
-      <ul id="intro-list">
-        <li><b>Drag across the sky</b> to move the sun through the day.</li>
-        <li class="only-desk"><b>Pick another day</b> with the date box or slider, or press <b>Play year</b> to watch the seasons change.</li>
-        <li class="only-phone"><b>Pick another day</b> with the <b>‹ ›</b> arrows, or tap the time for the full date and time controls.</li>
-        <li>In the <b>Earth</b> view, <b>pick a city</b> on the globe to see its local time and weather.</li>
-        <li class="only-phone"><b>Tap the moon</b> for more info: its phase, where it is, moonrise and moonset.</li>
-      </ul>
-      <button type="button" class="btn btn-accent" id="intro-ok">Got it</button>
-    </div>
-  </div>
-
-  <script type="module" src="script.js?v=20261223f"></script>
+  <script type="module" src="script.js?v=20261224j"></script>
 </body>
 </html>

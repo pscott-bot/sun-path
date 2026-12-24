@@ -83,11 +83,9 @@ body {
   font-size: 0.95rem;
 }
 
-.brand {
-  font-size: 1.1rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
-}
+.brand { position: relative; height: 54px; gap: 10px; }
+.brand:hover { background-color: var(--soft); }
+.brand h1 { margin: 0; font-size: 1.1rem; line-height: 1.2; font-weight: 800; letter-spacing: -0.01em; }
 .brand::before {
   content: "";
   width: 14px;
@@ -117,23 +115,32 @@ body {
 .place-wrap { position: relative; }
 
 .place-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 60vw;
+  padding: 0;
   border: 0;
+  background: none;
   font: inherit;
-  color: var(--ink);
+  font-size: 0.82rem;
+  line-height: 1.3;
+  color: var(--muted);
   cursor: pointer;
 }
-.place-btn:hover { background: var(--soft); }
-.place-btn[aria-expanded="true"] { background: var(--ink); color: #fff; }
-.place-btn[aria-expanded="true"] .place-coords { color: rgba(255, 255, 255, 0.65); }
-.place-name { font-weight: 700; }
-.place-coords { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.place-btn::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius); } /* the whole card is the button */
+.place-btn:focus-visible { outline: none; }
+.place-btn:focus-visible::after { outline: 3px solid var(--sun); outline-offset: 2px; }
+.place-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place-coords { display: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tv .place-coords { display: inline; }
 .caret {
   width: 0;
   height: 0;
+  flex: none;
   border-left: 5px solid transparent;
   border-right: 5px solid transparent;
   border-top: 6px solid currentColor;
-  margin-left: 2px;
 }
 .place-btn[aria-expanded="true"] .caret { transform: rotate(180deg); }
 
@@ -142,7 +149,7 @@ body {
   top: calc(100% + 6px);
   left: 0;
   width: 320px;
-  max-height: calc(100dvh - 90px);
+  max-height: calc(100dvh - 104px);
   overflow-y: auto;
   padding: 14px;
   z-index: 5;
@@ -324,8 +331,7 @@ input[type="range"]::-moz-range-thumb {
   :root { --edge: 10px; --gap: 8px; }
   .bar { flex-wrap: wrap; }
   .mode { margin-left: 0; height: 32px; font-size: 0.85rem; }
-  .place-coords { display: none; }
-  .place-card { width: min(320px, calc(100vw - 2 * var(--edge))); max-height: calc(100dvh - 134px); } /* ends above the bottom bar */
+  .place-card { width: min(320px, calc(100vw - 2 * var(--edge))); max-height: calc(100dvh - 148px); } /* ends above the bottom bar */
   .stat { padding: 8px 8px; }
   .stat .k { font-size: 0.62rem; letter-spacing: 0.03em; }
   .stat .v { font-size: 1.05rem; }
@@ -352,12 +358,10 @@ input[type="range"]::-moz-range-thumb {
   box-shadow: var(--lift);
 }
 
-.brand { transform: rotate(-1.5deg); }
 .brand::before { box-shadow: 0 1px 2px rgba(40, 28, 16, 0.35); }
 
 .mode .tag, .mini-sum .tag { border-radius: 4px; box-shadow: var(--lift-lo); }
 
-.place-btn[aria-expanded="true"] { background-color: var(--ink); background-image: var(--grain); }
 .place-card { border: 0; box-shadow: var(--lift), 0 18px 40px rgba(40, 28, 16, 0.22); }
 
 .presets button {
@@ -518,15 +522,17 @@ input[type="range"]::-moz-range-thumb {
   .moon-float .d { font-size: 0.7rem; }
 }
 
-/* Earth, sun & moon card: floats top right, opposite the moon card */
+/* Earth, sun & moon card: floats top right */
 .earth-float {
   position: absolute;
-  top: calc(100% + 12px);
+  top: 0; /* level with the title card */
   right: var(--edge);
   width: 270px;
   padding: 10px 14px;
-  transform: rotate(0.6deg);
 }
+.tv .earth-float { top: calc(100% + 12px); } /* under the TV's date chip */
+.earth-float .e-santa { display: block; margin-top: 6px; color: #b03a2e; font-weight: 700; }
+.earth-float .e-santa[hidden] { display: none; }
 .e-diagram {
   display: block;
   width: 100%;
@@ -542,12 +548,29 @@ input[type="range"]::-moz-range-thumb {
 
 /* ---------- Phones: a quieter layout ---------- */
 .mini-row, #ctl-close, .m-close { display: none; }
+/* The TV has no controls or pointer, so only there the date chip and moon card are always shown */
+html:not(.tv) .mode, html:not(.tv) .moon-float:not(.pop) { display: none; }
+/* The moon card opens beside the moon when it is clicked, with an x to close it */
+.moon-float.pop {
+  position: fixed;
+  top: 0; left: 0;
+  width: 200px;
+  z-index: 3;
+  padding-right: 34px;
+}
+.moon-float.pop .m-icon { right: 36px; }
+.moon-float.pop .m-close {
+  display: flex; align-items: center; justify-content: center;
+  position: absolute; top: 6px; right: 6px;
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 0; background: rgba(76, 84, 112, 0.15); color: #4c5470;
+  font: 800 1rem/1 inherit; cursor: pointer;
+}
 .btn-icon { min-width: 40px; padding: 8px 10px; font-size: 1rem; line-height: 1; }
 
 @media (max-width: 860px) {
-  /* Only the place and title stay at the top; the date chip and both floating cards go */
-  .mode, .earth-float { display: none; }
-  .moon-float:not(.pop) { display: none; }
+  /* Only the place and title stay at the top */
+  .earth-float { display: none; }
 
   /* Timeline card: one line until opened */
   .controls:not(.open) { padding: 8px 10px; }
@@ -563,23 +586,6 @@ input[type="range"]::-moz-range-thumb {
   .mini-date { color: var(--muted); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .controls.open .row-time { grid-template-columns: 40px 1fr auto auto; }
   .controls.open #ctl-close { display: inline-flex; justify-content: center; }
-
-  /* The moon card pops up above the moon when it is tapped */
-  .moon-float.pop {
-    position: fixed;
-    top: 0; left: 0;
-    width: 200px;
-    z-index: 3;
-    padding-right: 34px;
-  }
-  .moon-float.pop .m-icon { right: 36px; }
-  .moon-float.pop .m-close {
-    display: flex; align-items: center; justify-content: center;
-    position: absolute; top: 6px; right: 6px;
-    width: 26px; height: 26px; border-radius: 50%;
-    border: 0; background: rgba(76, 84, 112, 0.15); color: #4c5470;
-    font: 800 1rem/1 inherit; cursor: pointer;
-  }
 }
 
 /* Back / next day arrows: phones only */
@@ -603,48 +609,16 @@ input[type="range"]::-moz-range-thumb {
   .row-date .btn-play { min-width: 38px; padding: 8px 10px; }
 }
 
-/* Welcome card, shown on load */
-.intro {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  z-index: 5;
-  pointer-events: none;
-  transition: opacity 0.25s ease;
-}
-.intro.gone { opacity: 0; }
-.intro[hidden] { display: none; }
-.intro-card {
-  pointer-events: auto;
-  width: min(360px, 100%);
-  padding: 18px 20px 16px;
-  transform: rotate(-0.6deg);
-  text-align: left;
-}
-.intro-art { display: block; width: 140px; height: auto; margin: 0 auto 6px; }
-.intro-card h2 { margin: 0 0 8px; font-size: 1.15rem; }
-.intro-card ul { margin: 0 0 14px; padding-left: 18px; display: grid; gap: 6px; font-size: 0.92rem; line-height: 1.35; }
-.intro-card .btn { width: 100%; justify-content: center; }
-.only-phone { display: none; }
-@media (max-width: 860px) {
-  .only-desk { display: none; }
-  .only-phone { display: list-item; }
-}
-
 /* ---------- TV mode (?tv): live view only, no controls ---------- */
 .tv { --edge: 3vw; } /* keep clear of TV overscan */
 .tv #sky { cursor: none; }
 .tv #controls,
-.tv .intro,
 .tv .place-btn .caret,
 .tv .m-close { display: none; }
 .tv .hud * { pointer-events: none; }
 
 /* Sky / Earth switch */
-.view-switch { padding: 3px; gap: 2px; }
+.view-switch { height: 54px; padding: 4px; gap: 2px; } /* as tall as the title card */
 .view-switch button {
   height: 100%;
   padding: 0 12px;
@@ -662,7 +636,7 @@ input[type="range"]::-moz-range-thumb {
 /* Earth view: the globe takes the page; the horizon cards step aside */
 .earth-view #sky { cursor: grab; }
 .earth-view #sky:active { cursor: grabbing; }
-.globe-ctl {
+.side-ctl {
   position: fixed;
   left: var(--edge);
   top: 50%;
@@ -672,8 +646,9 @@ input[type="range"]::-moz-range-thumb {
   flex-direction: column;
   gap: 8px;
 }
+.globe-ctl { display: flex; flex-direction: column; gap: 8px; }
 .globe-ctl[hidden] { display: none; }
-.globe-ctl .chip {
+.side-ctl .chip {
   width: 40px;
   justify-content: center;
   padding: 0;
@@ -683,7 +658,7 @@ input[type="range"]::-moz-range-thumb {
   font-weight: 800;
   cursor: pointer;
 }
-.globe-ctl .chip:disabled { opacity: 0.4; cursor: default; }
+.side-ctl .chip:disabled { opacity: 0.4; cursor: default; }
 @media (max-width: 860px) {
   .view-switch button { padding: 0 9px; }
   .brand { padding: 0 10px; }
@@ -691,7 +666,7 @@ input[type="range"]::-moz-range-thumb {
 
 /* Screensaver: nothing but the globe */
 .saver-btn { width: 100%; margin-top: 10px; justify-content: center; }
-.saver .hud, .saver .intro, .saver .globe-ctl { display: none !important; }
+.saver .hud, .saver .side-ctl, .tv .side-ctl { display: none !important; }
 .saver #sky { cursor: none; }
 .saver-hint {
   position: fixed;
@@ -751,5 +726,16 @@ input[type="range"]::-moz-range-thumb {
   cursor: pointer;
 }
 .iss-pass.now { background: #ffc23d; }
-.iss-pass:has(+ .santa-btn:not([hidden])) { top: calc(var(--bar-bottom, 64px) + 56px); }
 .iss-pass[hidden], .saver .iss-pass { display: none; }
+
+/* Controls hidden: after the mouse has been still for a while, or with the button on the left */
+.hud > *, .globe-ctl, #hide-ui, .iss-pass, .santa-btn { transition: opacity 0.2s ease; }
+.ui-hidden .hud > :not(.moon-float.pop), .ui-hidden .globe-ctl, .ui-hidden:not(.ui-peek) #hide-ui, .ui-hidden .iss-pass, .ui-hidden .santa-btn {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.5s ease, visibility 0s 0.5s;
+}
+.ui-hidden:not(.ui-peek) #sky { cursor: none !important; }
+/* (the moon's card can still be opened from the globe) */
+/* While hidden, the button is an open eye: show the controls */
+.ui-hidden #hide-ui .slash { display: none; }
