@@ -3172,6 +3172,51 @@ function saverStops() {
   // (a stop right beside the chosen place is left out: Dublin, when that is Skerries)
   return [home, ...SAVER_TOUR.filter((c) => c !== known && !sameSpot(pl, { lat: c[2], lon: c[3] }))];
 }
+
+/* Minutes since a time zone's New Year (negative before it), through 31 December and 1 January there */
+function sinceNewYear(ms, tz) {
+  const p = tzParts(ms, tz), into = p.h * 60 + p.min + p.s / 60;
+  return p.m === 11 && p.d === 31 ? into - 1440 : p.m === 0 && p.d === 1 ? into : null;
+}
+/* The New Year tour: from the first midnight on Earth until an hour after the last, every stop
+   is a city that is celebrating, has just celebrated or is about to. Null the rest of the year. */
+function newYearStop(k, prev) {
+  const ms = Date.now(), u = new Date(ms), md = u.getUTCMonth() * 100 + u.getUTCDate();
+  if (md !== 1131 && md !== 1) return null;
+  const shown = saver.nyShown || (saver.nyShown = new Map()); // city and before/after midnight -> stop
+  const stops = saverStops(), home = stops[0];
+  const at = ms + SAVER_STOP * 700; // about when this stop's card is up
+  const zones = new Map();
+  const since = (tz) => { if (!zones.has(tz)) zones.set(tz, sinceNewYear(at, tz)); return zones.get(tz); };
+  const key = (c) => `${c[0]}|${c[1]}|${since(c[4]) >= 0}`;
+  const take = (c) => { shown.set(key(c), k); return c; };
+  // The chosen place first: there for the stroke of midnight, and once more just after it
+  const h = since(home[4]);
+  if (h !== null && h >= -SAVER_STOP / 60 && (h < 0 || (h < 60 && !shown.has(key(home))))) return take(home);
+  // Then the tour's own cities, followed by the rest of the world's from the biggest down
+  const all = stops.slice();
+  if (earthData) for (const row of earthData.cities) {
+    const c = rowCity(row);
+    if (c.name && !stops.some((o) => sameSpot({ lat: o[2], lon: o[3] }, c))) all.push([c.name, c.country, c.lat, c.lon, c.tz]);
+  }
+  const within = (before, after) => all.filter((c) => { const m = since(c[4]); return m !== null && m >= -before && m < after && c[0] !== (prev && prev[0]); });
+  if (!all.some((c) => { const m = since(c[4]); return m !== null && Math.abs(m) <= 60; })) return null;
+  // Closest to midnight first, reaching further out only once those have all been shown
+  // (every other stop keeps to cities with fireworks, so the last minutes of an hour aren't all countdowns)
+  for (const [before, after] of [k % 2 ? [0, 30] : [10, 30], [10, 60], [60, 60], [60, 120]]) {
+    const fresh = within(before, after).filter((c) => !shown.has(key(c)));
+    if (!fresh.length) continue;
+    const top = fresh.slice(0, 10);
+    const far = prev ? top.filter((c) => arcDeg([prev[2], prev[3]], [c[2], c[3]]) > 12) : top;
+    const from = far.length ? far : top;
+    return take(from[Math.floor(Math.random() * from.length)]);
+  }
+  // All seen: round again, the one shown longest ago first
+  // (where few places are near midnight, every other stop goes back to the hour before's)
+  const near = within(60, 60);
+  const again = near.length > 9 || (near.length && k % 2) ? near : within(60, 120);
+  return again.length ? take(again.reduce((a, b) => (shown.get(key(b)) < shown.get(key(a)) ? b : a))) : null;
+}
 /* The k-th stop of the tour. Each lap starts at the chosen place, then visits the rest in a
    new random order, every hop a long one where it can be, so the globe swings right round
    between stops rather than creeping across one region. */
@@ -3199,21 +3244,13 @@ function saverStop(k) {
     }
     seq.push(...best);
   }
-  // New Year: as each stop comes up, go first to a city whose midnight is about to strike or
-  // has just struck, once each and the chosen place before any other
+  // At New Year, wherever that is on Earth just now, the tour follows midnight round instead
   if (!(saver.settled >= k)) {
     saver.settled = k;
-    const done = saver.nyDone || (saver.nyDone = new Set());
-    const stops = saverStops(), home = stops[0];
-    const strikes = (c, stopsAhead) => (newYearAt(Date.now() + (SAVER_STOP * stopsAhead - 2) * 1000, c[4]) || {}).since >= 0;
-    // (the chosen place gets the stop before as well, to be there for the stroke of midnight)
-    const early = !strikes(home, 1) && strikes(home, 2);
-    const city = early ? home : stops.find((c) => !done.has(c[0]) && strikes(c, 1));
+    const city = newYearStop(k, seq[k - 1]);
     if (city) {
-      if (!early) done.add(city[0]);
-      const later = seq.findIndex((c, i) => i >= k && c[0] === city[0]);
-      if (later >= 0) seq.splice(later, 1);
       seq.splice(k, 0, city);
+      cityWeather(city[2], city[3]); // ready by the time the card shows
     }
   }
   return seq[k];
