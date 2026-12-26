@@ -1080,7 +1080,6 @@ function render() {
     }
   }
   placeMoonPop();
-  if (bigShowOn(now, state.place.tz)) drawBigShow(W, H);
   const nyText = state.playing ? '' : newYearText(now, state.place.tz);
   if (nyText) skyNewYearTag(nyText, W, topInset);
 
@@ -1927,7 +1926,6 @@ function renderEarth(W, H, topInset, bottomInset) {
 
   drawFeeds(now, project, sunAlt, W, H);
   drawFireworks(now, project, W, H);
-  if (bigShowOn(now, (!saver && picked ? picked : state.place).tz)) drawBigShow(W, H);
   drawSatsOnGlobe(now, project, marker, R, W, H);
 
   // Santa: a gold trail of where he has been, presents in the towns he has visited, and his sleigh
@@ -3047,33 +3045,11 @@ function keepPartying() {
     if (!saver) render();
   }), TV ? 60 : 30);
 }
-/* The selected city's first half hour of the year: fireworks over the whole screen */
-const BIG_SHOW = 30 * 60e3;
-function bigShowOn(now, tz) {
-  const ny = state.playing ? null : newYearAt(now, tz);
-  return !!ny && ny.since < BIG_SHOW;
-}
-function drawBigShow(W, H) {
-  const t = stillness.matches ? 1.2 : performance.now() / 1000;
-  const sites = W < 560 ? 9 : lowPower() ? 12 : 18;
-  const size = clamp(Math.min(W, H) * 0.15, 50, 170);
-  ctx.save();
-  ctx.lineCap = 'round';
-  for (let i = 0; i < sites; i++) {
-    const at = t / (2.5 + 0.27 * (i % 5)) + ((i * 0.618) % 1);
-    const seed = (i + 1) * 15731 + Math.floor(at) * 104729;
-    const a = (seed % 101) / 101, b = (seed % 89) / 89, c = (seed % 61) / 61;
-    firework(W * ((i + 0.2 + 0.6 * a) / sites), H, size * (0.6 + 0.8 * b), seed, at % 1, H * (0.2 + 0.42 * c));
-  }
-  ctx.restore();
-  keepPartying();
-}
-/* Sky view: the chosen place's own display, sent up from along the horizon once the big one is over */
+/* Sky view: the chosen place's own display, sent up from along the horizon */
 function drawSkyFireworks(now, W, horizonY, topInset) {
   const ny = state.playing ? null : newYearAt(now, state.place.tz);
   if (!ny) return;
   if (!(ny.since >= 0)) { if (state.live && ny.left <= 61e3) keepPartying(); return; }
-  if (ny.since < BIG_SHOW) return;
   const t = stillness.matches ? 1.2 : performance.now() / 1000;
   const sites = W < 560 ? 4 : W < 900 ? 6 : 9;
   const tall = horizonY - topInset;
