@@ -1920,6 +1920,7 @@ function renderEarth(W, H, topInset, bottomInset) {
   };
 
   drawFeeds(now, project, sunAlt, W, H);
+  drawFireworks(now, project, W, H);
   drawSatsOnGlobe(now, project, marker, R, W, H);
 
   // Santa: a gold trail of where he has been, presents in the towns he has visited, and his sleigh
@@ -1985,20 +1986,25 @@ function renderEarth(W, H, topInset, bottomInset) {
     const day = new Intl.DateTimeFormat(undefined, { timeZone: c.tz, weekday: 'long' }).format(now);
     // the weather is for right now, so it is left off when another time is being shown
     const wx = saver || state.live ? weatherText(cityWeather(c.lat, c.lon)) : '';
+    const ny = newYearText(now, c.tz); // on 31 December, how long to midnight
     const f1 = `800 30px ${FONT}`, f2 = `800 46px ${FONT}`, f3 = `600 15px ${FONT}`, f4 = `700 19px ${FONT}`;
     ctx.font = f1; let w = ctx.measureText(c.name).width + (closable ? 26 : 0);
     ctx.font = f2; const tw = ctx.measureText(time).width;
     ctx.font = f3; w = Math.max(w, tw + 10 + ctx.measureText(day).width, c.country ? ctx.measureText(c.country).width : 0);
-    ctx.font = f4; w = Math.max(w, ctx.measureText(wx).width);
-    // lines: name, country, time (with the weekday beside it), weather
+    ctx.font = f4; w = Math.max(w, ctx.measureText(wx).width, ctx.measureText(ny).width);
+    // lines: name, country, time (with the weekday beside it), New Year, weather
     let y = 42;
     const yCountry = c.country ? (y += 24) : 0;
     const yTime = (y += 50);
-    const yWx = wx ? (y += 30) : 0;
+    const yNy = ny ? (y += 30) : 0;
+    const yWx = wx ? (y += ny ? 26 : 30) : 0;
     const k = closable ? Math.min(isPhone() ? 0.78 : 0.85, (W - 24) / (w + 44)) : Math.min(1, (W - 24) / (w + 44)); // smaller while browsing
     const cw = (w + 44) * k, ch = (y + 22) * k;
     // card to the right of the city, or the left if that runs off screen
-    let x0 = q.x + 26, y0 = clamp(q.y - ch / 2, 20, H - ch - 20);
+    // (lower down while there are fireworks over it, to leave them in view)
+    const party = (newYearAt(now, c.tz) || {}).since >= 0;
+    const beside = party ? q.y - 16 : q.y - ch / 2;
+    let x0 = q.x + 26, y0 = clamp(beside, 20, H - ch - 20);
     if (x0 + cw > W - 20) x0 = q.x - 26 - cw;
     if (closable || W < 700) {
       // whichever side is clear of the screen's edges and of the cards and buttons over the globe
@@ -2006,8 +2012,9 @@ function renderEarth(W, H, topInset, bottomInset) {
       const blocks = ['moon-card', 'earth-card', 'side-ctl'].map((id) => $(id).getBoundingClientRect()).filter((b) => b.width)
         .map((b) => ({ l: b.left - origin.left - 6, r: b.right - origin.left + 6, t: b.top - origin.top - 6, b: b.bottom - origin.top + 6 }));
       const lo = topInset, hi = Math.max(lo, (saver ? H - 20 : bottomInset - 10) - ch); // (the screensaver has no controls)
-      const midX = clamp(q.x - cw / 2, 12, W - 12 - cw), midY = clamp(q.y - ch / 2, lo, hi);
+      const midX = clamp(q.x - cw / 2, 12, W - 12 - cw), midY = clamp(beside, lo, hi);
       const spots = [[q.x + 22, midY], [q.x - 22 - cw, midY], [midX, q.y - 20 - ch], [midX, q.y + 20]];
+      if (party) spots.splice(2, 2, spots[3], spots[2]);
       const overlap = ([x, yy]) => blocks.reduce((sum, b) => sum
         + Math.max(0, Math.min(x + cw, b.r) - Math.max(x, b.l)) * Math.max(0, Math.min(yy + ch, b.b) - Math.max(yy, b.t)), 0);
       const fits = ([x, yy]) => x >= 12 && x + cw <= W - 12 && yy >= lo && yy <= hi;
@@ -2022,6 +2029,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     if (c.country) { ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(c.country, 22, yCountry); }
     ctx.fillStyle = '#c0582a'; ctx.font = f2; ctx.fillText(time, 20, yTime);
     ctx.fillStyle = '#6b5d4c'; ctx.font = f3; ctx.fillText(day, 20 + tw + 10, yTime);
+    if (ny) { ctx.fillStyle = '#7a3b8f'; ctx.font = f4; ctx.fillText(ny, 22, yNy); }
     if (wx) { ctx.fillStyle = '#3a2f1c'; ctx.font = f4; ctx.fillText(wx, 22, yWx); }
     if (closable) {
       const xx = cw / k - 20;
@@ -2033,7 +2041,7 @@ function renderEarth(W, H, topInset, bottomInset) {
     withShadow(3, 1, 0.4, () => { ctx.fillStyle = SUN; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.fill(); });
     ctx.strokeStyle = rgb(PAPER); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(q.x, q.y, 7, 0, Math.PI * 2); ctx.stroke();
     ctx.restore();
-    return { x: x0, y: y0, w: cw, h: ch, text: [c.name, c.country, `${time} ${day}`, wx].filter(Boolean).join(', ') };
+    return { x: x0, y: y0, w: cw, h: ch, text: [c.name, c.country, `${time} ${day}`, ny, wx].filter(Boolean).join(', ') };
   };
   const tourCard = saver && saver.city && saver.city.show > 0.01 ? cityCard(saver.city, saver.city.show, false) : null;
 
@@ -2946,6 +2954,127 @@ function drawFeedCard(now, W, lo, hi) {
   return spot && spot.x > 0 && spot.x < W ? spotCard(spot, spot.lines, W, lo, hi) : null;
 }
 
+/* ---------- New Year ---------- */
+/* Each city's own midnight: a countdown on its card through 31 December, then fireworks for the first hour of the year */
+function newYearAt(ms, tz) {
+  const u = new Date(ms), md = u.getUTCMonth() * 100 + u.getUTCDate();
+  if (md !== 1130 && md !== 1131 && md !== 1) return null; // too far off, wherever it is
+  const p = tzParts(ms, tz);
+  const into = ((p.h * 60 + p.min) * 60 + p.s) * 1000 + (ms % 1000);
+  if (p.m === 11 && p.d === 31) return { left: 864e5 - into };
+  if (p.m === 0 && p.d === 1 && into < 36e5) return { since: into };
+  return null;
+}
+function newYearText(ms, tz) {
+  const ny = newYearAt(ms, tz);
+  if (!ny) return '';
+  if (ny.since >= 0) return 'Happy New Year!';
+  if (ny.left <= 60e3) { const s = Math.ceil(ny.left / 1000); return `${s} second${s === 1 ? '' : 's'} to midnight`; }
+  const m = Math.ceil(ny.left / 60e3), h = Math.floor(m / 60);
+  return `${[h && `${h} hr`, m % 60 && `${m % 60} min`].filter(Boolean).join(' ')} to midnight`;
+}
+/* The cities where it has just turned midnight: the tour's, the named towns and the chosen place, then the rest by size */
+let partyCache = { key: '', list: [] };
+function partyCities(ms) {
+  const u = new Date(ms), md = u.getUTCMonth() * 100 + u.getUTCDate();
+  if (md !== 1131 && md !== 1) return []; // no zone reaches midnight outside these UTC days
+  const key = `${Math.floor(ms / 60e3)}|${state.place.lat},${state.place.lon}|${!!earthData}`;
+  if (partyCache.key === key) return partyCache.list;
+  const zones = new Map();
+  const on = (tz) => { if (!zones.has(tz)) zones.set(tz, (newYearAt(ms, tz) || {}).since >= 0); return zones.get(tz); };
+  const list = [];
+  if (on(state.place.tz)) list.push({ lat: state.place.lat, lon: state.place.lon, pop: 1e9 });
+  for (const c of [...HOME_TOWNS, ...SAVER_TOUR]) if (on(c[4])) list.push({ lat: c[2], lon: c[3], pop: typeof c[5] === 'boolean' ? 2e5 : 1e8 });
+  if (earthData) {
+    const zi = earthData.zones.map(on);
+    for (const c of earthData.cities) if (zi[c[5]]) list.push({ lat: c[1], lon: c[0], pop: c[2] });
+  }
+  partyCache = { key, list };
+  return list;
+}
+const FIREWORK_COLOURS = ['255,206,92', '255,120,150', '120,220,255', '150,240,150', '255,250,235', '205,150,255'];
+const stillness = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+/* One rocket: up from the city, then a burst that spreads, droops and fades. p runs 0 to 1. */
+function firework(x, y, r, seed, p) {
+  let n = (seed % 2147483646) + 1;
+  const rnd = () => ((n = (n * 16807) % 2147483647) / 2147483647);
+  rnd(); rnd();
+  const bx = x + (rnd() - 0.5) * r * 1.5, by = y - r * (1.1 + 0.7 * rnd());
+  const col = FIREWORK_COLOURS[Math.floor(rnd() * FIREWORK_COLOURS.length)], col2 = FIREWORK_COLOURS[Math.floor(rnd() * FIREWORK_COLOURS.length)];
+  if (p < 0.22) {
+    const q = p / 0.22, at = (k) => [x + (bx - x) * k, y + (by - y) * k];
+    const [x1, y1] = at(Math.max(0, q - 0.3)), [x2, y2] = at(q);
+    ctx.strokeStyle = 'rgba(255,226,160,0.9)';
+    ctx.lineWidth = Math.max(1, r * 0.04);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    return;
+  }
+  const q = (p - 0.22) / 0.78, spread = 1 - Math.pow(1 - q, 3), alpha = 1 - q * q * q, droop = r * 0.3 * q * q;
+  if (q < 0.18) {
+    ctx.fillStyle = `rgba(255,250,235,${(0.8 * (1 - q / 0.18)).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(bx, by, r * 0.3, 0, Math.PI * 2); ctx.fill();
+  }
+  // a soft glow, so it carries when the globe is small
+  ctx.fillStyle = `rgba(${col},${(0.22 * alpha).toFixed(3)})`;
+  ctx.beginPath(); ctx.arc(bx, by + droop, r * spread * 0.9, 0, Math.PI * 2); ctx.fill();
+  const count = r < 18 ? 9 : 16, turn = rnd() * Math.PI;
+  for (const [k, c] of [[1, col], [0.55, col2]]) {
+    ctx.strokeStyle = `rgba(${c},${alpha.toFixed(3)})`;
+    ctx.lineWidth = Math.max(1.7, r * 0.06);
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const a = turn + (i / count) * Math.PI * 2 + k, d = r * k * spread * (0.85 + 0.15 * rnd());
+      const cx = Math.cos(a), sy = Math.sin(a), tail = 0.62 + 0.25 * q;
+      ctx.moveTo(bx + cx * d * tail, by + sy * d * tail + droop * tail);
+      ctx.lineTo(bx + cx * d, by + sy * d + droop);
+    }
+    ctx.stroke();
+  }
+}
+let partyTimer = 0;
+/* Keep the globe moving on the website while there are fireworks, or a last minute, to see */
+function keepPartying() {
+  if (saver || partyTimer || stillness.matches) return;
+  partyTimer = setTimeout(() => requestAnimationFrame(() => {
+    partyTimer = 0;
+    if (state.view === 'earth' && !saver) render();
+  }), 30);
+}
+function drawFireworks(now, project, W, H) {
+  if (state.playing) return;
+  const shown = saver ? saver.city : picked; // the city whose card is open gets the big display
+  const shownNy = shown && newYearAt(now, shown.tz);
+  if (state.live && shownNy && shownNy.left <= 61e3) keepPartying();
+  const cities = partyCities(now);
+  if (!cities.length) return;
+  const t = stillness.matches ? 1.2 : performance.now() / 1000;
+  const small = clamp(14 + 4.5 * (globeZoom - 1), 14, 34);
+  const minPop = 1.2e6 / Math.pow(globeZoom, 1.6);
+  const placed = [];
+  ctx.save();
+  ctx.lineCap = 'round';
+  const show = (c, r, rockets) => {
+    const q = project(c.lon, c.lat);
+    if (!q.front || q.x < -r || q.x > W + r || q.y < -r || q.y > H + 2 * r) return false;
+    if (placed.some((p) => Math.hypot(p.x - q.x, p.y - q.y) < (p.r + r) * 0.55)) return false;
+    placed.push({ x: q.x, y: q.y, r });
+    const id = Math.round((c.lat + 90) * 100) * 40009 + Math.round((c.lon + 180) * 100);
+    for (let i = 0; i < rockets; i++) {
+      const life = 2.3 + 0.35 * i, at = t / life + ((id % 97) / 97) + i / rockets;
+      firework(q.x, q.y, r, id + i * 7919 + Math.floor(at) * 104729, at % 1);
+    }
+    return true;
+  };
+  if (shownNy && shownNy.since >= 0) show(shown, clamp(small * 2, 20, 62), 4);
+  const most = lowPower() ? 20 : 40;
+  for (const c of cities) {
+    if (placed.length >= most) break;
+    if (c.pop >= minPop) show(c, small, 1);
+  }
+  ctx.restore();
+  if (placed.length) keepPartying();
+}
+
 /* ---------- Screensaver ---------- */
 /* A world tour: fly to a city, zoom in, show its name and local time, zoom out, move on */
 const TOWN = 12; // closer zoom for towns near each other
@@ -3028,6 +3157,23 @@ function saverStop(k) {
       if (min > bestMin) { best = lap; bestMin = min; }
     }
     seq.push(...best);
+  }
+  // New Year: as each stop comes up, go first to a city whose midnight is about to strike or
+  // has just struck, once each and the chosen place before any other
+  if (!(saver.settled >= k)) {
+    saver.settled = k;
+    const done = saver.nyDone || (saver.nyDone = new Set());
+    const stops = saverStops(), home = stops[0];
+    const strikes = (c, stopsAhead) => (newYearAt(Date.now() + (SAVER_STOP * stopsAhead - 2) * 1000, c[4]) || {}).since >= 0;
+    // (the chosen place gets the stop before as well, to be there for the stroke of midnight)
+    const early = !strikes(home, 1) && strikes(home, 2);
+    const city = early ? home : stops.find((c) => !done.has(c[0]) && strikes(c, 1));
+    if (city) {
+      if (!early) done.add(city[0]);
+      const later = seq.findIndex((c, i) => i >= k && c[0] === city[0]);
+      if (later >= 0) seq.splice(later, 1);
+      seq.splice(k, 0, city);
+    }
   }
   return seq[k];
 }
