@@ -755,6 +755,8 @@ function render() {
     }
   }
 
+  drawSkyFireworks(now, W, horizonY, topInset);
+
   // Altitude grid, drawn like pencil lines
   ctx.font = `600 11px ${FONT}`;
   ctx.textBaseline = 'middle';
@@ -1078,6 +1080,8 @@ function render() {
     }
   }
   placeMoonPop();
+  const nyText = state.playing ? '' : newYearText(now, state.place.tz);
+  if (nyText) skyNewYearTag(nyText, W, topInset);
 
   // The sun
   const sx = X(sun.azimuth);
@@ -1094,7 +1098,8 @@ function render() {
   canvas.setAttribute('aria-label',
     `Sun path for ${fmtDate(now, state.place.tz)} at ${state.place.name}. ` +
     `Sun at ${sun.altitude.toFixed(1)}° altitude, bearing ${Math.round(sun.azimuth)}° ${compass(sun.azimuth)}.` +
-    (state.showMoon ? ` ${moonPhaseName(illum.phase)} moon at ${moon.altitude.toFixed(1)}°, bearing ${Math.round(moon.azimuth)}°.` : ''));
+    (state.showMoon ? ` ${moonPhaseName(illum.phase)} moon at ${moon.altitude.toFixed(1)}°, bearing ${Math.round(moon.azimuth)}°.` : '') +
+    (nyText ? ` ${nyText}` : ''));
 }
 
 function strokeLine(points) {
@@ -2995,11 +3000,11 @@ function partyCities(ms) {
 const FIREWORK_COLOURS = ['255,206,92', '255,120,150', '120,220,255', '150,240,150', '255,250,235', '205,150,255'];
 const stillness = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 /* One rocket: up from the city, then a burst that spreads, droops and fades. p runs 0 to 1. */
-function firework(x, y, r, seed, p) {
+function firework(x, y, r, seed, p, lift = r) {
   let n = (seed % 2147483646) + 1;
   const rnd = () => ((n = (n * 16807) % 2147483647) / 2147483647);
   rnd(); rnd();
-  const bx = x + (rnd() - 0.5) * r * 1.5, by = y - r * (1.1 + 0.7 * rnd());
+  const bx = x + (rnd() - 0.5) * r * 1.5, by = y - lift * (1.1 + 0.7 * rnd());
   const col = FIREWORK_COLOURS[Math.floor(rnd() * FIREWORK_COLOURS.length)], col2 = FIREWORK_COLOURS[Math.floor(rnd() * FIREWORK_COLOURS.length)];
   if (p < 0.22) {
     const q = p / 0.22, at = (k) => [x + (bx - x) * k, y + (by - y) * k];
@@ -3037,8 +3042,44 @@ function keepPartying() {
   if (saver || partyTimer || stillness.matches) return;
   partyTimer = setTimeout(() => requestAnimationFrame(() => {
     partyTimer = 0;
-    if (state.view === 'earth' && !saver) render();
-  }), 30);
+    if (!saver) render();
+  }), TV ? 60 : 30);
+}
+/* Sky view: the chosen place's own display, sent up from along the horizon */
+function drawSkyFireworks(now, W, horizonY, topInset) {
+  const ny = state.playing ? null : newYearAt(now, state.place.tz);
+  if (!ny) return;
+  if (!(ny.since >= 0)) { if (state.live && ny.left <= 61e3) keepPartying(); return; }
+  const t = stillness.matches ? 1.2 : performance.now() / 1000;
+  const sites = W < 560 ? 4 : W < 900 ? 6 : 9;
+  const tall = horizonY - topInset;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.rect(0, 0, W, horizonY); ctx.clip();
+  for (let i = 0; i < sites; i++) {
+    const at = t / (2.6 + 0.23 * (i % 4)) + ((i * 0.618) % 1);
+    const seed = (i + 1) * 7919 + Math.floor(at) * 104729;
+    const r = clamp(tall * 0.13, 34, 84) * (0.75 + 0.5 * ((seed % 101) / 101));
+    firework((W * (i + 0.5)) / sites, horizonY, r, seed, at % 1, tall * (0.32 + 0.22 * ((seed % 37) / 37)));
+  }
+  ctx.restore();
+  keepPartying();
+}
+/* Sky view: the countdown on a paper tag at the top, under the space station's if that is showing */
+function skyNewYearTag(text, W, topInset) {
+  const chip = $('iss-pass');
+  const box = chip.hidden ? null : chip.getBoundingClientRect();
+  const y = box && box.height ? box.bottom + 26 : topInset + 22;
+  ctx.font = `800 17px ${FONT}`;
+  const w = ctx.measureText(text).width + 32, h = 36;
+  withShadow(6, 2, 0.3, () => {
+    ctx.fillStyle = rgb(PAPER);
+    ctx.beginPath(); ctx.roundRect((W - w) / 2, y - h / 2, w, h, 8); ctx.fill();
+  });
+  ctx.fillStyle = '#7a3b8f';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, W / 2, y + 1);
 }
 function drawFireworks(now, project, W, H) {
   if (state.playing) return;
